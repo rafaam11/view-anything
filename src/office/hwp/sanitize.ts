@@ -14,7 +14,12 @@ export const ALLOWED_ELEMENTS: ReadonlySet<string> = new Set([
   "rect", "path", "line", "polyline", "polygon", "circle", "ellipse", "text", "image", "a",
 ]);
 
-/** Geometry and paint only: no event handlers, `target`, `class`, `data-*` or `cursor`. */
+/**
+ * Geometry and paint only: no event handlers, `target`, `class`, `data-*` or `cursor`. Nor
+ * `shape-rendering`: the print profile marks lines crispEdges, and WebKitGTK then draws nothing for
+ * a stroke thinner than a device pixel, as a 0.48px table border is below 100%. Left out, lines are
+ * antialiased as the screen profile draws them.
+ */
 export const ALLOWED_ATTRIBUTES: ReadonlySet<string> = new Set([
   // Geometry and placement
   "x", "y", "x1", "y1", "x2", "y2", "cx", "cy", "r", "rx", "ry", "fx", "fy", "fr", "width", "height", "d", "points",
@@ -23,7 +28,7 @@ export const ALLOWED_ATTRIBUTES: ReadonlySet<string> = new Set([
   // Paint
   "fill", "fill-opacity", "fill-rule", "stroke", "stroke-width", "stroke-opacity", "stroke-dasharray",
   "stroke-dashoffset", "stroke-linecap", "stroke-linejoin", "stroke-miterlimit", "opacity", "color", "paint-order",
-  "vector-effect", "shape-rendering", "image-rendering", "text-rendering", "color-interpolation-filters",
+  "vector-effect", "image-rendering", "text-rendering", "color-interpolation-filters",
   "clip-path", "clip-rule", "mask", "filter", "marker-start", "marker-mid", "marker-end", "visibility", "display",
   "overflow",
   // Text

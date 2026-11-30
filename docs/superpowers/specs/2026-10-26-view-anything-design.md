@@ -115,11 +115,12 @@ VS Code로 md를 보면 무겁고, 미리보기를 따로 켜야 하고, 렌더�
   - Office 가드의 CFB 거절(`checkOfficePackage`)은 그대로 둔다.
 - **렌더 프로필**: 기본 `screen` 프로필에는 링크가 없다. 그래서 투명 `<a href><rect/></a>` 덮개를 내는 `print` 프로필을 쓴다. 차이는 다음 세 가지뿐이고 글자 좌표·요소 수는 같다.
   - 루트 크기의 pt 반올림(0.05%)
-  - 선의 `shape-rendering`
+  - 선의 `shape-rendering="crispEdges"`(정화에서 버린다)
   - 루트의 `data-rhwp-hyperlinks`
 - **글자 폭**: rhwp는 `measureTextWidth`를 부르지 않는다. 자체 글꼴 메트릭으로 배치하고 `textLength`로 폭을 맞춘다. 따라서 줄·쪽 나눔은 PC의 글꼴과 무관하고, 글꼴이 없을 때는 글자 모양만 달라진다. OffscreenCanvas 의존과 그 거절 문구는 계획에서 뺐다.
 - **정화**(`sanitize.ts`): 허용 목록 방식이며, 목록에 없으면 버리는 쪽으로 실패한다. 허용 목록은 rhwp 0.9.1의 템플릿·픽스처 출력과 정적 SVG가 겹치는 부분이다.
   - 버리는 것: `<style>`·`class`·`data-*`·`use`·`feImage`, 주석·처리 명령
+  - `shape-rendering`도 버린다(v0.19.1). print 프로필은 선에 `crispEdges`를 붙이는데, 그러면 WebKitGTK는 기기 픽셀보다 가는 선을 그리지 않는다. 표 테두리(0.48px)는 확대 100% 미만에서 이렇게 사라졌다. 이 속성을 빼면 screen 프로필처럼 안티앨리어싱으로 그린다.
   - 이미지: `data:image/(png|jpeg|gif|webp|bmp);base64`만 남긴다. `img-src`가 `https:`와 `asset:`을 허용하므로 추적 이미지와 로컬 파일 읽기는 이 단계가 유일하게 막는다.
   - `url()`: 같은 쪽의 `#id`만 허용하고, 이스케이프(`\`)가 든 값은 버린다.
   - 링크: URL 파싱 결과가 http/https/mailto일 때만 남기고, `#책갈피`를 포함한 나머지는 비활성으로 만든다.

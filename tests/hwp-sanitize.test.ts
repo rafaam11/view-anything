@@ -10,9 +10,10 @@ const SVG = 'xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1
 const page = (body: string, n = 3) => sanitizePageSvg(`<svg ${SVG} width="100" height="100">${body}</svg>`, n);
 const PNG = "data:image/png;base64,iVBORw0KGgo=";
 
-/** What rhwp writes that the sanitizer drops on purpose (chart styling hooks, markers) or rewrites (xlink:href). */
+/** What rhwp writes that the sanitizer drops on purpose (chart styling hooks, markers, crisp lines) or rewrites (xlink:href). */
 const DROPPED_ELEMENTS = new Set(["style"]);
-const dropped = (name: string) => name === "class" || name.startsWith("data-") || name.startsWith("xmlns") || name === "xlink:href";
+const dropped = (name: string) =>
+  name === "class" || name.startsWith("data-") || name.startsWith("xmlns") || name === "xlink:href" || name === "shape-rendering";
 
 const rendered: string[] = [];
 beforeAll(async () => {
@@ -51,6 +52,18 @@ test("a fixture page keeps its drawing, link and picture with page-local ids", (
   expect(refs.length).toBeGreaterThan(0);
   for (const ref of refs) expect(ids.has(ref.match(/^url\(#(.+)\)$/)?.[1] ?? "")).toBe(true);
   expect(el.querySelector("[class], [data-rhwp-hyperlinks], style")).toBeNull();
+});
+
+test("table lines are drawn antialiased, so thin ones stay visible when zoomed out", () => {
+  // The print profile marks lines crispEdges; WebKitGTK then drew nothing for a 0.48px border below 100%.
+  const raw = rendered[0];
+  expect(raw).toContain('shape-rendering="crispEdges"');
+  const svg = sanitizePageSvg(raw, 0) as SVGSVGElement;
+  const lines = [...svg.querySelectorAll("line")];
+  expect(lines.length).toBe([...raw.matchAll(/<line[\s/>]/g)].length);
+  expect(lines.length).toBeGreaterThan(0);
+  for (const line of lines) expect(line.getAttribute("stroke-width")).not.toBeNull();
+  expect(svg.querySelector("[shape-rendering]")).toBeNull();
 });
 
 test("scripts, foreign content, animation and references to other documents are removed", () => {
