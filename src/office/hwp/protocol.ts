@@ -1,0 +1,36 @@
+// Messages between the HWP viewer and its engine worker. Pure types, no worker or DOM globals.
+
+export type HwpFormat = "hwp" | "hwpx";
+
+/** A page's size in CSS px (96 dpi), as the engine's SVG root states it. */
+export interface PageSize {
+  width: number;
+  height: number;
+}
+
+/**
+ * One run of text on a page, for the selectable text layer: the SVG draws every glyph on its
+ * own and leaves spaces out, so selection and copy use these runs instead.
+ */
+export interface TextRun {
+  text: string;
+  /** Top-left corner and width of the run in page px; `size` is the font size in px. */
+  x: number;
+  y: number;
+  w: number;
+  size: number;
+  /** What goes before this run when copied: nothing within a paragraph, a tab between cells on one line, else a line break. */
+  sep: "" | "\t" | "\n";
+}
+
+/** Why the worker could not do what it was asked; the viewer turns the code into the message. */
+export type FailureCode = "engine" | "password" | "drm" | "corrupt" | "unsupported" | "read" | "render";
+
+export type ToWorker =
+  | { type: "open"; bytes: ArrayBuffer }
+  | { type: "render"; page: number };
+
+export type FromWorker =
+  | { type: "opened"; format: HwpFormat; pages: PageSize[] }
+  | { type: "page"; page: number; svg: string; text: TextRun[] }
+  | { type: "failed"; code: FailureCode; detail: string; page?: number };

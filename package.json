@@ -21,6 +21,7 @@
     "@gltf-transform/functions": "4.5.1",
     "@milkdown/crepe": "^7.22.3",
     "@milkdown/kit": "^7.22.3",
+    "@rhwp/core": "0.9.1",
     "@tauri-apps/api": "^2",
     "@tauri-apps/plugin-dialog": "^2.8.3",
     "@tauri-apps/plugin-opener": "^2",
