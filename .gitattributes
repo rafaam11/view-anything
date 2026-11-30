@@ -1,1 +1,3 @@
 tests/fixtures/** -text
+# Third-party notices ship byte for byte as their packages have them (tests/hwp-notices.test.ts).
+public/licenses/** -text
