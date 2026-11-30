@@ -92,6 +92,12 @@
         "role": "Viewer"
       },
       {
+        "ext": ["hwp", "hwpx"],
+        "name": "com.rafaam11.viewanything.hwp",
+        "description": "HWP Document",
+        "role": "Viewer"
+      },
+      {
         "ext": ["png", "jpg", "jpeg", "webp", "bmp", "gif", "svg"],
         "name": "com.rafaam11.viewanything.image",
         "description": "Image",

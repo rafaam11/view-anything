@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 import { expect, test } from "vitest";
 import { THREE_D_EXTENSIONS } from "../src/three/formats";
-import { OFFICE_EXTENSIONS } from "../src/office/formats";
+import { HWP_EXTENSIONS, OFFICE_EXTENSIONS } from "../src/office/formats";
 import { SCRIPT_EXTENSIONS } from "../src/text/formats";
 
 const conf = JSON.parse(readFileSync(new URL("../src-tauri/tauri.conf.json", import.meta.url), "utf8"));
@@ -61,6 +61,13 @@ test("office files are one viewer class", () => {
   const office = conf.bundle.fileAssociations.find((a: { ext: string[] }) => a.ext.includes("docx"));
   expect([...office.ext].sort()).toEqual([...OFFICE_EXTENSIONS].sort());
   expect(office.role).toBe("Viewer");
+});
+
+test("hwp documents are their own viewer class", () => {
+  const hwp = conf.bundle.fileAssociations.find((a: { ext: string[] }) => a.ext.includes("hwp"));
+  expect(hwp.name).toBe(`${conf.identifier}.hwp`);
+  expect([...hwp.ext].sort()).toEqual([...HWP_EXTENSIONS].sort());
+  expect(hwp.role).toBe("Viewer");
 });
 
 test("nothing the shell runs is associated; scripts get only the right-click verb", () => {
