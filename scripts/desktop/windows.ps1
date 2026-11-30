@@ -21,6 +21,8 @@ $legacyClass = 'com.rafaam11.viewanything.desktop-smoke.legacy'
 # Office files are only offered under Open With; the handler seeded here must keep .docx.
 $officeClass = 'com.rafaam11.viewanything.office'
 $officeOwner = 'com.rafaam11.viewanything.desktop-smoke.office-owner'
+# Likewise .hwp: on most Korean PCs a word processor already owns it, and it must keep it.
+$hwpOwner = 'com.rafaam11.viewanything.desktop-smoke.hwp-owner'
 # What the shell runs: never associated, repaired from what versions up to 0.16 wrote (file-associations.nsh).
 $scripts = @('bat','cmd','ps1','js','py','sh','bash')
 $executables = $scripts + @('vbs','vbe','jse','wsf','wsh','hta','reg','exe','com','msi','lnk','scr','pif','cpl')
@@ -67,6 +69,9 @@ switch ($Action) {
     New-Item -Path 'HKCU:\Software\Classes\.docx' -Force | Out-Null
     Set-Item -LiteralPath 'HKCU:\Software\Classes\.docx' -Value $officeOwner
     $state.docx = $officeOwner
+    New-Item -Path 'HKCU:\Software\Classes\.hwp' -Force | Out-Null
+    Set-Item -LiteralPath 'HKCU:\Software\Classes\.hwp' -Value $hwpOwner
+    $state.hwp = $hwpOwner
     $state | ConvertTo-Json | Set-Content -LiteralPath $expectedPath -Encoding UTF8
     # What 0.16 left on PCs: script defaults taken (with an empty or a real backup), Open With entries
     # in Classes and in Explorer's FileExts, and a value on "*". Install and update must undo all of it.
@@ -246,7 +251,7 @@ public class ShellOpen {
       else { Remove-ItemProperty -LiteralPath $key -Name '(default)' -ErrorAction SilentlyContinue }
     }
     $before = Get-Content -LiteralPath (Join-Path $testRoot 'registry-before.json') -Raw | ConvertFrom-Json
-    foreach ($ext in @('txt','log','docx')) {
+    foreach ($ext in @('txt','log','docx','hwp')) {
       if ([string]$before.$ext) { Set-Item -LiteralPath "HKCU:\Software\Classes\.$ext" -Value ([string]$before.$ext) }
       else { Remove-ItemProperty -LiteralPath "HKCU:\Software\Classes\.$ext" -Name '(default)' -ErrorAction SilentlyContinue }
     }
