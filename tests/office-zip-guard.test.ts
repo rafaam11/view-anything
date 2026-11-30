@@ -1,6 +1,6 @@
 import JSZip from "jszip";
 import { expect, test } from "vitest";
-import { checkOfficePackage, MAX_ENTRIES } from "../src/office/zip-guard";
+import { checkOfficePackage, checkZipDirectory, isCompoundFile, MAX_ENTRIES } from "../src/office/zip-guard";
 
 async function zip(files: Record<string, string | Uint8Array>, options: JSZip.JSZipGeneratorOptions<"uint8array"> = {}) {
   const z = new JSZip();
@@ -44,4 +44,17 @@ test("too many entries are refused", async () => {
   const eocd = bytes.length - 22;
   view.setUint16(eocd + 10, Math.min(0xfffe, MAX_ENTRIES + 1), true);
   expect(() => checkOfficePackage(bytes, "Excel")).toThrow(/너무 커서/);
+});
+
+test("the directory check alone names the kind and leaves compound files to the caller", async () => {
+  const hwpx = await zip({ "Contents/section0.xml": "<sec/>" });
+  expect(() => checkZipDirectory(hwpx, "한글")).not.toThrow();
+  const cfb = new Uint8Array(512); cfb.set([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]);
+  expect(isCompoundFile(cfb)).toBe(true);
+  expect(isCompoundFile(new Uint8Array(4))).toBe(false);
+  expect(() => checkZipDirectory(cfb, "한글")).toThrow("한글 파일이 손상되었거나 올바른 형식이 아닙니다.");
+  const big = await zip({ "big.xml": new Uint8Array(1000) });
+  const view = new DataView(big.buffer);
+  for (let i = big.length - 22; i >= 0; i--) if (view.getUint32(i, true) === 0x02014b50) { view.setUint32(i + 24, 2 ** 31, true); break; }
+  expect(() => checkZipDirectory(big, "한글")).toThrow("한글 파일의 압축을 풀면 너무 커서 열 수 없습니다.");
 });
