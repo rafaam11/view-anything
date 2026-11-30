@@ -90,6 +90,90 @@ VS Code로 md를 보면 무겁고, 미리보기를 따로 켜야 하고, 렌더�
 - 설치 프로그램은 Office 확장자를 OpenWithProgids에만 등록하고 기본 연결은 바꾸지 않는다.
 - 2026-11-25 조정(파일 연결): 0.16까지 설치 프로그램이 텍스트 클래스의 기본 연결을 가져가면서 `.bat` `.cmd` 같은 실행 형식의 더블클릭 실행이 깨졌다. 이제 모든 형식을 연결 프로그램 목록에만 올린다. 셸이 실행하는 형식은 연결하지 않고 `SystemFileAssociations` 우클릭 동사로만 제공한다. 설치·업데이트·제거 시 구버전이 실행 형식에 남긴 기본값·OpenWithProgids·`*` 값을 수리한다. 이미 가져간 비실행 형식의 기본값은 사용자 습관을 위해 업데이트에서 유지하고, 제거 시 backup으로 복원한다.
 
+### 한글 문서(hwp·hwpx) 구현 결정
+
+- **범위**: 한글 프로그램이 없는 PC에서 읽기만 한다. 다음을 제공한다.
+  - 연속 스크롤 쪽 보기
+  - 확대 10~400%와 창 맞춤
+  - 상태줄("N페이지 중 M페이지", "읽기 전용")
+  - 텍스트 선택·복사
+  - http(s)·mailto 링크
+
+  암호·DRM 문서는 거절 문구만 보여 준다. 찾기·탐색 창·편집은 1차 범위 밖이다.
+- **엔진**: 레이아웃을 재현해야 하므로 `@rhwp/core`(MIT, Rust→wasm)를 0.9.1로 정확히 고정해 쓴다.
+  - wasm 26.6MB와 glue 574KB는 hwp 파일을 열 때만 로드한다.
+  - rhwp를 import하는 파일은 `src/office/hwp/engine.ts` 하나다. 이 파일은 Node 테스트에서 실제 wasm으로 돈다.
+- **워커**: 메인 CSP의 `connect-src`에 `'self'`가 없어서 메인 스레드는 번들 안의 wasm을 fetch할 수 없다. 그래서 occt처럼 모듈 워커(`engine.worker.ts`)가 `?url`로 wasm을 받아 `init({ module_or_path })`를 호출한다.
+  - 워커는 문구를 만들지 않고 실패 코드만 보낸다(`password`·`drm`·`corrupt`·`unsupported`·`render`·`engine`·`read`). 문구는 뷰어가 만든다.
+  - 워커는 창마다 하나이고, 열기에 실패하거나 창을 떠날 때 terminate한다.
+  - 엔진이 쪽 0개로 연 문서는 손상으로 본다.
+  - 엔진이 멈추면 쪽 요청을 멈추고 배너로 다시 열기를 안내한다.
+- **가드**: 확장자가 아니라 내용으로 판별한다(`guard.ts`).
+  - `PK\x03\x04`로 시작하면 Office와 같은 중앙 디렉터리 검사(`checkZipDirectory`, 항목 수·해제 크기)를 거친다.
+  - CFB 서명이면 HWP5, `HWP Document File`로 시작하면 HWP3로 보고 엔진에 넘긴다.
+  - 그 밖은 손상으로 처리한다.
+  - Office 가드의 CFB 거절(`checkOfficePackage`)은 그대로 둔다.
+- **렌더 프로필**: 기본 `screen` 프로필에는 링크가 없다. 그래서 투명 `<a href><rect/></a>` 덮개를 내는 `print` 프로필을 쓴다. 차이는 다음 세 가지뿐이고 글자 좌표·요소 수는 같다.
+  - 루트 크기의 pt 반올림(0.05%)
+  - 선의 `shape-rendering`
+  - 루트의 `data-rhwp-hyperlinks`
+- **글자 폭**: rhwp는 `measureTextWidth`를 부르지 않는다. 자체 글꼴 메트릭으로 배치하고 `textLength`로 폭을 맞춘다. 따라서 줄·쪽 나눔은 PC의 글꼴과 무관하고, 글꼴이 없을 때는 글자 모양만 달라진다. OffscreenCanvas 의존과 그 거절 문구는 계획에서 뺐다.
+- **정화**(`sanitize.ts`): 허용 목록 방식이며, 목록에 없으면 버리는 쪽으로 실패한다. 허용 목록은 rhwp 0.9.1의 템플릿·픽스처 출력과 정적 SVG가 겹치는 부분이다.
+  - 버리는 것: `<style>`·`class`·`data-*`·`use`·`feImage`, 주석·처리 명령
+  - 이미지: `data:image/(png|jpeg|gif|webp|bmp);base64`만 남긴다. `img-src`가 `https:`와 `asset:`을 허용하므로 추적 이미지와 로컬 파일 읽기는 이 단계가 유일하게 막는다.
+  - `url()`: 같은 쪽의 `#id`만 허용하고, 이스케이프(`\`)가 든 값은 버린다.
+  - 링크: URL 파싱 결과가 http/https/mailto일 때만 남기고, `#책갈피`를 포함한 나머지는 비활성으로 만든다.
+  - id: 쪽마다 `hwp-p{n}-` 접두를 붙인다. rhwp는 `body-clip-1` 같은 이름을 모든 쪽에서 다시 쓴다.
+  - `style=`: 계획의 CSSOM 대신 선언을 직접 나눠 검사한다. 브라우저마다 다른 CSSOM 직렬화에 기대지 않기 위해서다. rhwp가 쓰는 네 속성(`image-rendering`·`scale`·`transform-origin`·`opacity`)만 남기고, 값은 영숫자·`.`·`%`·공백·`-`만 허용해 함수나 `url(`이 들어갈 자리를 없앴다.
+- **지연 렌더**(`schedule.ts`):
+  - 쪽 크기는 열 때 모두 알기 때문에 IntersectionObserver 대신 산술 배치(여백·간격 24px)로 보이는 범위를 계산한다. 레이아웃 엔진 없이 단위 테스트할 수 있다.
+  - 자리표시자는 `getPageInfo`의 px 크기로 고정하고 SVG는 `viewBox`로 채운다. 그래서 쪽을 빼도 스크롤 위치가 튀지 않는다.
+  - 요청은 한 번에 하나, 가까운 쪽부터 보낸다. 더 이상 필요 없는 쪽의 응답은 버리고, 실패한 쪽은 다시 요청하지 않는다.
+  - SVG는 6쪽까지 유지한다(쪽당 노드 약 1,850개). 넘으면 먼 쪽부터 빼되, 선택이 걸친 쪽은 빼지 않는다.
+- **확대**: `.hwp-pages`에 CSS `zoom`을 준다.
+  - 세로 기준점은 창 높이 1/3 지점이고 가로 기준점은 가운데다.
+  - 창 맞춤은 `min(1, 창 폭 / (가장 넓은 쪽 + 48))`이다.
+  - 창 크기가 바뀌면 맞춤 상태일 때만 다시 맞춘다.
+- **선택·복사**: SVG는 글자 하나가 `<text>` 하나이고 공백 문자가 없어서, 그대로 복사하면 띄어쓰기와 줄바꿈이 사라진다.
+  - 그래서 `getPageTextLayout`의 run으로 투명 텍스트 층(`text-layer.ts`)을 SVG 위에 깐다(PDF.js textLayer 방식). SVG는 선택할 수 없게 둔다.
+  - run 폭은 캔버스 측정값과 비교해 `scaleX`로 맞춘다.
+  - `copy` 핸들러는 run을 이을 때 같은 문단은 그대로, 같은 줄의 표 칸은 탭, 그 밖은 줄바꿈으로 잇는다.
+- **연결**: 설치 프로그램은 `com.rafaam11.viewanything.hwp` 클래스를 OpenWithProgids에만 올린다. 기존 NSIS hook이 모든 `fileAssociations` 항목에 같은 규칙을 적용하므로 `.nsh`는 고치지 않았다. desktop 시험은 다음을 확인한다.
+  - `.hwp`에 미리 넣어 둔 다른 기본 앱이 설치·업데이트·제거 뒤에도 남는지
+  - 공백이 든 경로의 hwpx를 Open With로 열 수 있는지
+  - Linux WebKitGTK에서 모듈 워커와 wasm으로 쪽이 그려지는지
+- **라이선스**: `node_modules/@rhwp/core`의 `LICENSE`와 `notices/` 전체(85개, 4.7MB, 대부분 글꼴 라이선스 PDF)를 `public/licenses/rhwp/`에 그대로 싣는다.
+  - wasm에 내장된 글꼴은 RHWP LMM Variable Outline 하나다. 카페24·해피니스 산스 PDF 세 개(4.1MB)는 wasm에 해당 글꼴이 없지만, 패키지 원본을 그대로 따르기 위해 함께 싣는다.
+  - `autocrlf`가 바이트를 바꾸지 않도록 `.gitattributes`에 `public/licenses/** -text`를 둔다. `tests/hwp-notices.test.ts`가 바이트 단위로 비교한다.
+  - desktop 패키지 fingerprint에 `public`을 넣었다.
+- **T0 측정**(Node 22, rhwp 0.9.1, 150쪽 44.8KB HWPX): 지연 페이지 계산과 SVG 문자열 LRU는 넣지 않았다.
+
+  | 항목 | 값 |
+  |---|---|
+  | 열기 | 265ms |
+  | 쪽 렌더 중앙값 | 8.5ms(print 5.3ms) |
+  | 쪽당 SVG | 약 1.1MB, 노드 약 1,850개 |
+  | RSS | 226MB |
+
+  번들 측정값은 다음과 같다.
+
+  | 항목 | 값 |
+  |---|---|
+  | 뷰어 청크 | 9.9KB |
+  | 워커 | 148KB |
+  | wasm | 27.9MB(한 벌) |
+  | entry | 46KiB |
+  | md 청크 | 704KiB |
+- **설치 크기**: NSIS 설치 파일이 약 9.6MB 늘었다(v0.18.0 릴리스 10.56MB → 20.17MB, 2026-11-30). 중단 기준(15MB) 안이다. 기준 파일은 CI(Rust 1.99.0) 산출물이고 비교 대상은 로컬 Rust 1.93.1 빌드다. deb·AppImage 증가분은 CI 산출물로 확인한다.
+- **rhwp를 올릴 때 점검**:
+  1. `npm install --save-exact @rhwp/core@X`를 실행한다. `tests/hwp-notices.test.ts`의 버전을 고치고, `LICENSE`·`notices/`를 `public/licenses/rhwp/`에 다시 복사한다(추가·삭제 포함).
+  2. `npm test -- hwp`를 실행한다.
+     - 어휘 검사(`hwp-sanitize`)가 실패하면 새 요소·속성이 무엇을 할 수 있는지 검토한 뒤에만 허용 목록에 넣는다.
+     - 오류 분류(`classifyError`의 문자열), `print` 프로필의 링크 덮개, `getPageTextLayout`의 run 필드, 쪽 크기 단위를 확인한다.
+  3. 편집 API가 바뀌었으면 `node scripts/make-hwp-fixtures.mjs`로 픽스처를 다시 만든다.
+  4. `npm run build && npm run check:bundle`로 wasm이 한 벌이고 정적 참조가 없는지 확인한다.
+  5. 설치 크기를 다시 재고 desktop workflow를 돌린다.
+
 ### v0.3 포인트클라우드 구현 결정
 
 - PCD ASCII/binary/LZF binary_compressed를 읽고 binary로 저장한다. PLY ASCII/LE/BE의 점 scalar/list 속성을 읽고 LE로 저장한다. face PLY는 기존 메시 경로, 지원하지 않는 비점 요소가 있으면 읽기 전용이다.

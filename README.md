@@ -10,7 +10,7 @@
   <img src="https://img.shields.io/github/v/release/rafaam11/view-anything?label=version&color=8b5cf6" alt="latest release">
 </p>
 
-**view-anything**은 탐색기에서 **더블클릭하면 메모장처럼 바로 열리는** 가벼운 범용 뷰어입니다(Tauri 2). Markdown · 텍스트/코드 · JSON/YAML/CSV · 이미지 · PDF · **Office 문서(Word · PowerPoint · Excel)** · **3D 모델** · **포인트클라우드**를 한 앱으로 읽고, 필요한 만큼만 고칩니다.
+**view-anything**은 탐색기에서 **더블클릭하면 메모장처럼 바로 열리는** 가벼운 범용 뷰어입니다(Tauri 2). Markdown · 텍스트/코드 · JSON/YAML/CSV · 이미지 · PDF · **Office 문서(Word · PowerPoint · Excel)** · **한글 문서(hwp · hwpx)** · **3D 모델** · **포인트클라우드**를 한 앱으로 읽고, 필요한 만큼만 고칩니다.
 
 - **빠른 시작** — 확장자에 맞는 뷰어만 그때 불러옵니다. Markdown을 열 때 3D 엔진·PDF.js를 싣지 않습니다.
 - **읽기와 편집 분리** — 읽기 모드에서는 내용이 바뀌지 않습니다. Markdown은 `Ctrl+E`로 Typora식 WYSIWYG 편집을 엽니다.
@@ -56,6 +56,7 @@ https://github.com/user-attachments/assets/a1ab8e74-6d9b-43c4-acfb-16e3d72ae6b8
 | 이미지 | `.png` `.jpg` `.jpeg` `.webp` `.bmp` `.gif` `.svg` | 확대 · 이동 · 넘기기 · 복사, 회전 · 반전 · 자르기 → 새 PNG |
 | PDF | `.pdf` | 읽기 전용 · 목차 · 검색 강조 · 텍스트 선택 · 암호 문서 |
 | Office 문서 | `.docx` `.pptx` `.xlsx` | 읽기 전용 · Office 없이 페이지 · 슬라이드 · 시트 보기 · 확대 |
+| 한글 문서 | `.hwp` `.hwpx` | 읽기 전용 · 한글 프로그램 없이 쪽 보기 · 확대 · 텍스트 선택 · 복사 |
 | 3D | `.step` `.stp` `.iges` `.igs` `.stl` `.obj` `.ply` `.gltf` `.glb` | 장면에 추가 · 표시 모드 · 단면 · 치수 · HTML로 내보내기 |
 | 포인트클라우드 | `.pcd` `.ply` `.las` `.laz` | 색 · 점 조회 · 선택 · Voxel/SOR/반경 필터 · ICP 정합 · 다른 이름 저장 |
 
@@ -121,6 +122,17 @@ Office가 설치되지 않은 PC에서도 Word(`.docx`) · PowerPoint(`.pptx`) �
 
 암호로 보호된 문서와 구형 바이너리 형식(`.doc` `.ppt` `.xls`)은 열지 않습니다.
 
+### 한글 문서(hwp · hwpx)
+
+한글 프로그램이 설치되지 않은 PC에서도 `.hwp`(HWP 5.0)와 `.hwpx`를 읽기 전용으로 엽니다. 쪽을 이어서 스크롤하며 화면 근처의 쪽만 그리고, 아래 상태줄에 현재 쪽과 확대 슬라이더(10~400% · 창 맞춤)를 보여 줍니다. 문서 엔진은 이 형식을 열 때만 별도 작업 스레드에 불러오며 100 MiB까지 엽니다.
+
+- 텍스트를 끌어 선택하고 `Ctrl+C`로 복사합니다. 표의 칸은 탭으로, 문단은 줄바꿈으로 나눠 붙여 넣습니다.
+- 웹 · 메일 링크(http · https · mailto)는 기본 브라우저로 열고, 문서 안 책갈피를 포함한 그 밖의 링크는 열지 않습니다. 그림은 문서에 들어 있는 것만 표시합니다.
+- 줄 · 쪽 나눔은 엔진이 자체 글꼴 정보로 계산하므로 PC마다 같지만 한글 프로그램의 결과와는 다를 수 있습니다. 문서의 글꼴이 PC에 없으면 비슷한 글꼴로 그려 글자 모양이 달라 보입니다.
+- 찾기와 탐색 창은 없습니다. 암호 · DRM으로 보호된 문서와 엔진이 지원하지 않는 버전은 안내 문구만 보여 줍니다.
+
+문서 엔진은 [rhwp](https://github.com/edwardkim/rhwp)(MIT)를 씁니다. 엔진과 구성요소의 라이선스 고지는 저장소의 [`public/licenses/rhwp/`](public/licenses/rhwp/)에 있고 앱에도 같은 파일이 들어 있습니다. 본 제품은 한글과컴퓨터의 한글 문서 파일(.hwp) 공개 문서를 참고하여 개발하였습니다. view-anything은 한글과컴퓨터와 관계가 없습니다.
+
 > **파일 연결(Windows)**: 설치 프로그램은 어떤 형식의 기본 앱도 바꾸지 않고 **연결 프로그램** 목록에만 올립니다. 처음 더블클릭할 때 Windows가 묻는 창에서 View Anything을 고르면 그 형식의 기본 앱이 됩니다. `.bat` `.cmd` `.ps1` `.js` `.py` `.sh` `.bash`처럼 더블클릭으로 실행되는 형식은 실행이 그대로 유지되도록 우클릭 메뉴의 **View Anything으로 보기**로만 제공합니다.
 
 ### 3D
@@ -159,7 +171,7 @@ PCD/PLY/LAS/LAZ. 원본 RGB · 높이 · intensity · 분류(ASPRS 범례) 표�
 | 이미지 | `Ctrl+휠` · `Ctrl+0` · `←` `→` · `F5` | 확대 · 맞춤 · 이전/다음 · 목록 새로고침 |
 | 이미지 | `Ctrl+C` · `Ctrl+Shift+C` · `Ctrl+Z` · `Ctrl+Y` | 원본 해상도 복사 · 파일 경로 복사 · 실행 취소 · 다시 실행 |
 | PDF | `Ctrl+F` | 찾기 |
-| Office 문서 | `Ctrl+휠` · `Ctrl+=` · `Ctrl+-` · `Ctrl+0` | 확대 · 크게 · 작게 · 맞춤 |
+| Office · 한글 문서 | `Ctrl+휠` · `Ctrl+=` · `Ctrl+-` · `Ctrl+0` | 확대 · 크게 · 작게 · 맞춤 |
 | Word | `Ctrl+F` | 찾기 |
 | PowerPoint | `PgUp` `PgDn` · `Home` `End` · `F5` · `Shift+F5` · `Esc` | 이전/다음 · 처음/마지막 슬라이드 · 처음부터/현재부터 슬라이드 쇼 · 쇼 끝내기 |
 | Excel | 방향키 · `Shift`/`Ctrl`+방향키 · `Ctrl+Home` · `Ctrl+A` · `Ctrl+C` · `Ctrl+PgUp` `Ctrl+PgDn` | 셀 이동 · 범위 확장/데이터 끝으로 · A1 · 모두 선택 · 복사 · 이전/다음 시트 |
@@ -176,7 +188,7 @@ PCD/PLY/LAS/LAZ. 원본 RGB · 높이 · intensity · 분류(ASPRS 범례) 표�
 
 <p align="center"><img src="docs/architecture.svg" alt="구조 — 확장자 레지스트리와 지연 로딩, 워커와 Rust 백그라운드, 번들 크기" width="100%"></p>
 
-- 확장자 → 뷰어 레지스트리로 연결하고 뷰어를 lazy import합니다. 진입 청크와 Markdown 뷰어 청크는 three · occt를 정적으로 참조하지 않으며 `npm run check:bundle`이 이를 검사합니다.
+- 확장자 → 뷰어 레지스트리로 연결하고 뷰어를 lazy import합니다. 진입 청크와 Markdown 뷰어 청크는 three · occt · 한글 엔진을 정적으로 참조하지 않으며 `npm run check:bundle`이 이를 검사합니다.
 - 무거운 계산은 3D는 Web Worker에서, 포인트클라우드는 Rust 백그라운드(`spawn_blocking`, kiddo + rayon)에서 합니다.
 - 저장 직전에 디스크 바이트를 확인하고 네이티브 조건부 원자 교체로 씁니다. 창을 닫거나 업데이트로 재시작할 때 미저장 작업을 먼저 확인합니다.
 - 업데이트 중에는 앱 단축키 · 열기 · 드롭 · 설정 변경을 막고, 취소하면 기존 상태와 미저장 편집을 그대로 돌려줍니다. 파일 연결은 업데이트해도 사용자가 고른 다른 앱을 유지하고, 제거할 때는 우리 연결인 경우에만 복원합니다.

@@ -2,7 +2,7 @@
 
 탐색기에서 더블클릭하면 메모장처럼 바로 열리는 가벼운 범용 뷰어.
 Markdown(읽기 + Typora식 WYSIWYG 편집), 3D(STEP/IGES/STL/OBJ/PLY/glTF/GLB, 드래그 append, 단일 HTML 내보내기),
-포인트클라우드(PCD/PLY/LAS/LAZ 검사·정리·원본 속성 보존 저장 및 강체 ICP), 이미지, JSON/YAML/CSV, PDF와 Office 문서(docx/pptx/xlsx 읽기 전용)를 지원한다.
+포인트클라우드(PCD/PLY/LAS/LAZ 검사·정리·원본 속성 보존 저장 및 강체 ICP), 이미지, JSON/YAML/CSV, PDF와 Office 문서(docx/pptx/xlsx 읽기 전용), 한글 문서(hwp/hwpx 읽기 전용)를 지원한다.
 
 - 설계: `docs/superpowers/specs/2026-10-26-view-anything-design.md` (결정 사항의 source of truth)
 - 소통·문서는 한국어. 코드 식별자와 커밋 메시지는 영어.
@@ -12,6 +12,7 @@ Markdown(읽기 + Typora식 WYSIWYG 편집), 3D(STEP/IGES/STL/OBJ/PLY/glTF/GLB, 
 - 뷰어는 확장자 → 모듈 레지스트리로 연결하고 lazy import한다. md를 열 때 three.js를 로드하지 않는다.
 - PDF 뷰어(`src/pdf/`)는 읽기 전용이며 PDF.js와 워커를 파일을 열 때만 로드한다. 100MiB 제한, 현재 페이지만 렌더링하며 텍스트 선택·검색 강조·목차를 제공한다. 암호는 입력 중에만 보관하고 저장하거나 로그에 남기지 않는다.
 - Office 뷰어(`src/office/`)는 읽기 전용이며 화면은 Office 365 배치를 따른다: 왼쪽 창(Word 탐색 창 `docx-outline.ts`, PowerPoint 썸네일), 아래 상태줄(`zoom.ts`의 `officeStatusBar`: 정보 + 확대 슬라이더 10~400%), Excel 이름 상자·수식줄·셀 선택(활성 셀은 선택 시작 셀), PowerPoint 노트(`pptx-notes.ts`가 notesSlide를 직접 읽음)와 F5 슬라이드 쇼. 강조색은 tokens.css의 `--office-word/excel/powerpoint`. Microsoft 아이콘·로고는 쓰지 않는다. docx는 `docx-preview`, pptx는 `@aiden0z/pptx-renderer`(슬라이드 모드, 외부 미디어 차단, `pdfjs: false`), xlsx는 jszip+DOMParser 자체 리더(`xlsx/read.ts`)와 `ssf`를 쓴다. 각자 lazy 청크이고 `zip-guard.ts`가 압축 해제 전 항목 수·해제 크기와 CFB(암호·구형)를 검사한다. 링크는 `links.ts`가 http(s)·mailto만 외부로 연다. aiden0z의 선택적 peer `pdfjs-dist`는 package.json `overrides`로 프로젝트 판에 맞춘다. 설치 프로그램 정책은 아래 버전·릴리스 절의 파일 연결 항목을 따른다.
+- 한글 뷰어(`src/office/hwp/`)는 읽기 전용이다. `@rhwp/core`(MIT, 0.9.1 정확 고정)의 wasm을 모듈 워커 `engine.worker.ts`에서만 돌린다(메인 CSP `connect-src`에 `'self'`가 없다). rhwp를 import하는 파일은 `engine.ts` 하나이며 `check:bundle`이 진입·md·hwp 뷰어 청크의 정적 참조와 wasm 한 벌을 검사한다. `guard.ts`는 확장자가 아니라 내용으로 HWPX(`checkZipDirectory`)·HWP5(CFB)·HWP3를 판별한다. 쪽 SVG는 `print` 프로필(링크 덮개 `<a>`)로 받아 `sanitize.ts` 허용 목록으로 다시 만든다: 이미지는 data: 래스터만, 링크는 http(s)·mailto만, id는 쪽 접두, `style=`는 허용 속성만. 연속 스크롤은 `schedule.ts`의 산술 배치로 가까운 쪽부터 한 번에 하나씩 요청하고 SVG는 6쪽까지만 둔다(선택이 걸친 쪽은 유지). 선택·복사는 `getPageTextLayout`으로 만든 투명 텍스트 층(`text-layer.ts`)이 맡는다. 암호·DRM 문서는 거절 문구만 보인다. 강조색은 `--office-hwp`이고 한컴 아이콘·로고는 쓰지 않는다. 라이선스 고지는 `public/licenses/rhwp/`에 패키지 원본 그대로 두며(`.gitattributes` `-text`) `tests/hwp-notices.test.ts`가 바이트 비교한다. rhwp를 올릴 때는 설계 문서의 점검 목록을 따른다.
 - 대상 OS: Windows(NSIS), Linux(deb, AppImage). macOS는 비목표.
 
 ## 창과 테마
