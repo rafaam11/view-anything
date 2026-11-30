@@ -4,16 +4,18 @@
 // its size budget, and if the exported-HTML runtime (build/runtime/va-runtime.js) is missing or
 // references Tauri. Reads the Vite 8 (rolldown) manifest at dist/.vite/manifest.json. The manifest
 // lists chunks, not the modules inlined into them, so each reached chunk's code is also scanned for
-// markers that survive minification.
-import { existsSync, readFileSync } from "node:fs";
+// markers that survive minification. The hwp engine (rhwp wasm and its glue) must only be reached
+// from the hwp viewer's worker, which is an asset of that chunk, and its wasm emitted exactly once.
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const MD_VIEWER = "src/md/viewer.ts";
-const FORBIDDEN = /three|occt|pdfjs|plugin-updater|plugin-process|jszip|\/ssf\/|docx-preview|pptx|echarts/i;
+const FORBIDDEN = /three|occt|pdfjs|plugin-updater|plugin-process|jszip|\/ssf\/|docx-preview|pptx|echarts|rhwp/i;
 // `window.__THREE__ = REVISION` (three.core.js) and emscripten's default wasm file name.
 // jszip's own error text, which the Office viewers' zip reader always carries.
-const CODE_MARKERS = /__THREE__|occt-import-js\.wasm|pdfjsLib|pdfjsWorker|plugin:updater\||plugin:process\||Corrupted zip/;
+// The wasm-bindgen free hook of rhwp's HwpDocument, present in its glue however it is minified.
+const CODE_MARKERS = /__THREE__|occt-import-js\.wasm|pdfjsLib|pdfjsWorker|plugin:updater\||plugin:process\||Corrupted zip|__wbg_hwpdocument_free/;
 /** The other lazy viewers may load PDF.js or the updater (the PDF viewer must), but never the 3D stack. */
 const OTHER_VIEWERS = ["src/pdf/viewer.ts", "src/image/viewer.ts", "src/text/viewer.ts", "src/data/csv-viewer.ts", "src/data/structured-viewer.ts", "src/office/docx-viewer.ts", "src/office/pptx-viewer.ts", "src/office/xlsx/viewer.ts"];
 const FORBIDDEN_3D = /three|occt/i;
@@ -24,6 +26,11 @@ const CODE_MARKERS_3D = /__THREE__|occt-import-js\.wasm/;
  */
 const TEXT_VIEWER = "src/text/viewer.ts";
 const CODE_MARKERS_TEXT = /__THREE__|occt-import-js\.wasm|highlightAuto/;
+/** The hwp viewer starts the engine in a worker; the engine itself never joins its chunks. */
+const HWP_VIEWER = "src/office/hwp/viewer.ts";
+const FORBIDDEN_HWP = /three|occt|rhwp/i;
+const CODE_MARKERS_HWP = /__THREE__|occt-import-js\.wasm|__wbg_hwpdocument_free/;
+const HWP_WASM = /^rhwp_bg.*\.wasm$/;
 /**
  * Size budgets of the chunks that decide startup, in KiB (v0.14.0: entry 37, md viewer 707).
  * The entry chunk is the one every double-click pays for; the md viewer is the most opened.
@@ -80,6 +87,8 @@ export function checkManifest(manifest, readChunk) {
     const key = Object.keys(manifest).find((k) => k === viewer || manifest[k]?.src === viewer);
     if (key) problems.push(...walk(manifest, key, key, readChunk, FORBIDDEN_3D, viewer === TEXT_VIEWER ? CODE_MARKERS_TEXT : CODE_MARKERS_3D));
   }
+  const hwp = findChunk(manifest, HWP_VIEWER);
+  if (hwp) problems.push(...walk(manifest, hwp, hwp, readChunk, FORBIDDEN_HWP, CODE_MARKERS_HWP));
   if (readChunk) {
     const budgets = [...entries.map((k) => [k, BUDGET_KIB.entry]), ...(md ? [[md, BUDGET_KIB[MD_VIEWER]]] : [])];
     for (const [key, limit] of budgets) {
@@ -89,6 +98,22 @@ export function checkManifest(manifest, readChunk) {
       if (kib > limit) problems.push(`${key} chunk ${file} is ${kib} KiB, over the ${limit} KiB budget`);
     }
   }
+  return problems;
+}
+
+function findChunk(manifest, src) {
+  return Object.keys(manifest).find((k) => k === src || manifest[k]?.src === src);
+}
+
+/**
+ * Problems of the emitted assets (file names in dist/assets): the rhwp wasm is 27 MB, so a second
+ * copy (one for `?url`, one for the glue's own `new URL`) is an error, and the hwp viewer needs one.
+ */
+export function checkAssets(manifest, names) {
+  const wasm = names.filter((n) => HWP_WASM.test(n));
+  const problems = [];
+  if (wasm.length > 1) problems.push(`the rhwp wasm is emitted ${wasm.length} times (${wasm.join(", ")}); it must be emitted once`);
+  if (findChunk(manifest, HWP_VIEWER) && wasm.length === 0) problems.push(`${HWP_VIEWER} is built but no rhwp_bg*.wasm is in dist/assets`);
   return problems;
 }
 
@@ -128,6 +153,8 @@ function main() {
   };
   const manifest = JSON.parse(readFileSync(file, "utf8"));
   const problems = checkManifest(manifest, readChunk);
+  const assets = join(dist, "assets");
+  problems.push(...checkAssets(manifest, existsSync(assets) ? readdirSync(assets) : []));
   const runtime = join(root, "build", "runtime", "va-runtime.js");
   if (existsSync(runtime)) problems.push(...checkRuntime(readFileSync(runtime, "utf8")));
   else problems.push(`${runtime} not found; run \`npm run build\` (it builds the exported-HTML runtime first)`);
@@ -135,7 +162,7 @@ function main() {
     for (const p of problems) console.error(p);
     process.exit(1);
   }
-  console.log(`bundle OK: no viewer chunk statically imports three/occt, entry and md stay within budget (${budgetReport(manifest, readChunk)}); the html runtime has no Tauri`);
+  console.log(`bundle OK: no viewer chunk statically imports three/occt/rhwp, entry and md stay within budget (${budgetReport(manifest, readChunk)}); the html runtime has no Tauri`);
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

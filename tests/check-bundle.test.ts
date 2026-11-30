@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, expect, test } from "vitest";
 // @ts-expect-error plain .mjs script without type declarations
-import { checkManifest, checkRuntime } from "../scripts/check-bundle.mjs";
+import { checkAssets, checkManifest, checkRuntime } from "../scripts/check-bundle.mjs";
 
 /** Shape of a Vite 8 (rolldown) `dist/.vite/manifest.json`. */
 function manifest(extra: Record<string, unknown> = {}, entryImports: string[] = ["_preload-helper.js"], mdImports: string[] = ["_preload-helper.js"]) {
@@ -152,12 +152,45 @@ test("the text viewer chunk loads highlight.js lazily, never inlined", () => {
   expect(checkManifest(m, (f: string) => (f === "assets/text-LLL.js" ? "hljs.registerLanguage(n, l)" : "export{}"))).toEqual([]);
 });
 
+/** The hwp viewer as Vite emits it: its worker is an asset of the chunk, not an import. */
+const hwpViewer = (imports: string[] = []) => ({
+  "src/office/hwp/viewer.ts": {
+    file: "assets/viewer-NNN.js",
+    src: "src/office/hwp/viewer.ts",
+    isDynamicEntry: true,
+    imports,
+    assets: ["assets/engine.worker-OOO.js"],
+  },
+});
+
+test("the hwp viewer reaches the engine only through its worker", () => {
+  expect(checkManifest(manifest(hwpViewer()), () => "export{}")).toEqual([]);
+  const linked = manifest({ ...hwpViewer(["_rhwp-PPP.js"]), "_rhwp-PPP.js": { file: "assets/rhwp-PPP.js", name: "rhwp" } });
+  expect(checkManifest(linked, () => "export{}").join("\n")).toMatch(/src\/office\/hwp\/viewer\.ts statically reaches _rhwp/);
+  const inlined = (f: string) => (f === "assets/viewer-NNN.js" ? "e.__wbg_hwpdocument_free(t,0)" : "export{}");
+  expect(checkManifest(manifest(hwpViewer()), inlined).join("\n")).toMatch(/src\/office\/hwp\/viewer\.ts.*__wbg_hwpdocument_free/);
+});
+
+test("the hwp engine stays out of the entry and md chunks", () => {
+  const polluted = manifest({ "_rhwp-PPP.js": { file: "assets/rhwp-PPP.js", name: "rhwp" } }, ["_rhwp-PPP.js"]);
+  expect(checkManifest(polluted, () => "export{}").join("\n")).toMatch(/index\.html statically reaches _rhwp/);
+  const inlined = (f: string) => (f === "assets/viewer-CCC.js" ? "__wbg_hwpdocument_free" : "export{}");
+  expect(checkManifest(manifest(), inlined).join("\n")).toMatch(/src\/md\/viewer\.ts.*__wbg_hwpdocument_free/);
+});
+
+test("the rhwp wasm is emitted exactly once when the hwp viewer is built", () => {
+  expect(checkAssets(manifest(hwpViewer()), ["rhwp_bg-AAA.wasm", "index-AAA.js"])).toEqual([]);
+  expect(checkAssets(manifest(hwpViewer()), ["rhwp_bg-AAA.wasm", "rhwp_bg-BBB.wasm"]).join("\n")).toMatch(/2 times/);
+  expect(checkAssets(manifest(hwpViewer()), ["index-AAA.js"]).join("\n")).toMatch(/no rhwp_bg/);
+  expect(checkAssets(manifest(), [])).toEqual([]);
+});
+
 const dirs: string[] = [];
 afterEach(() => {
   while (dirs.length) rmSync(dirs.pop()!, { recursive: true, force: true });
 });
 
-function runCli(m: Record<string, { file: string }>, code: Record<string, string> = {}, runtime: string | null = "(function(){})();") {
+function runCli(m: Record<string, { file: string }>, code: Record<string, string> = {}, runtime: string | null = "(function(){})();", assets: string[] = []) {
   const root = mkdtempSync(join(tmpdir(), "va-bundle-"));
   dirs.push(root);
   if (runtime !== null) {
@@ -168,6 +201,7 @@ function runCli(m: Record<string, { file: string }>, code: Record<string, string
   mkdirSync(join(root, "dist", "assets"), { recursive: true });
   writeFileSync(join(root, "dist", ".vite", "manifest.json"), JSON.stringify(m));
   for (const c of Object.values(m)) writeFileSync(join(root, "dist", c.file), code[c.file] ?? "export{}");
+  for (const name of assets) writeFileSync(join(root, "dist", "assets", name), "");
   return spawnSync(process.execPath, [resolve(__dirname, "..", "scripts", "check-bundle.mjs")], {
     env: { ...process.env, VIEW_ANYTHING_ROOT: root },
     encoding: "utf8",
@@ -182,6 +216,13 @@ test("cli exits 0 for a clean manifest and 1 for a polluted one", () => {
   const inlined = runCli(manifest(), { "assets/index-AAA.js": "window.__THREE__=1" });
   expect(inlined.status).toBe(1);
   expect(inlined.stderr).toMatch(/__THREE__/);
+});
+
+test("cli exits 1 when the rhwp wasm is emitted twice", () => {
+  expect(runCli(manifest(hwpViewer()), {}, undefined, ["rhwp_bg-AAA.wasm"]).status).toBe(0);
+  const twice = runCli(manifest(hwpViewer()), {}, undefined, ["rhwp_bg-AAA.wasm", "rhwp_bg-BBB.wasm"]);
+  expect(twice.status).toBe(1);
+  expect(twice.stderr).toMatch(/rhwp wasm is emitted 2 times/);
 });
 
 test("cli exits 1 when the manifest is missing", () => {

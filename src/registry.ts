@@ -1,3 +1,4 @@
+import { HWP_EXTENSIONS } from "./office/formats";
 import { THREE_D_EXTENSIONS } from "./three/formats";
 import { TEXT_EXTENSIONS } from "./text/formats";
 
@@ -24,6 +25,9 @@ for (const ext of ["json", "yaml", "yml"]) viewers[ext] = loadStructured;
 viewers["docx"] = () => import("./office/docx-viewer").then((m) => m.default);
 viewers["pptx"] = () => import("./office/pptx-viewer").then((m) => m.default);
 viewers["xlsx"] = () => import("./office/xlsx/viewer").then((m) => m.default);
+// The rhwp wasm is reached only from the viewer's worker, never from this chunk or the viewer's.
+const loadHwp = () => import("./office/hwp/viewer").then((m) => m.default);
+for (const ext of HWP_EXTENSIONS) viewers[ext] = loadHwp;
 const loadImage = () => import("./image/viewer").then((m) => m.default);
 for (const ext of ["png", "jpg", "jpeg", "webp", "bmp", "gif", "svg"]) viewers[ext] = loadImage;
 // three.js stays out of the entry chunk: the 3D viewer is only reached through this import.

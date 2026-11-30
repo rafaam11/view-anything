@@ -7,6 +7,7 @@
 .office-root[data-office="word"] { --office-accent: var(--office-word); }
 .office-root[data-office="excel"] { --office-accent: var(--office-excel); }
 .office-root[data-office="powerpoint"] { --office-accent: var(--office-powerpoint); }
+.office-root[data-office="hwp"] { --office-accent: var(--office-hwp); }
 .office-root > .va-banner { margin: 6px 12px 0; }
 .office-body { flex: 1; min-height: 0; display: flex; }
 .office-pane { flex: 0 0 240px; min-width: 0; overflow: auto; box-sizing: border-box; border-right: 1px solid var(--border); background: var(--bg); }
@@ -66,6 +67,22 @@
 .docx-pages section.docx p { scroll-margin-top: 16px; }
 .docx-pages mark.md-find-hit { background: #ffdc4d; color: inherit; }
 .docx-pages mark.md-find-current { background: #ff9333; }
+
+/*
+ * HWP: fixed-size pages one under another (src/office/hwp/schedule.ts works out the same layout,
+ * so padding and gap here must stay its PADDING and GAP). On each page the transparent text layer
+ * lies under the drawing; the drawing multiplies onto the white paper, so the selection shows
+ * through it, and takes the pointer only on its link areas.
+ */
+.hwp-scroll { flex: 1; min-width: 0; min-height: 0; overflow: auto; background: var(--bg-inset); outline: none; }
+.hwp-pages { width: max-content; margin: 0 auto; padding: 24px; display: flex; flex-direction: column; align-items: center; gap: 24px; }
+.hwp-page { flex: none; position: relative; overflow: hidden; isolation: isolate; background: white; box-shadow: 0 1px 6px rgba(0, 0, 0, 0.3); }
+.hwp-page > svg { position: absolute; inset: 0; width: 100%; height: 100%; mix-blend-mode: multiply; pointer-events: none; user-select: none; }
+.hwp-page > svg a[href] { pointer-events: auto; cursor: pointer; }
+.hwp-text { position: absolute; inset: 0; line-height: 1; font-family: sans-serif; }
+.hwp-text > span { position: absolute; white-space: pre; color: transparent; cursor: text; transform-origin: 0 0; }
+.hwp-text ::selection { background: #4278e966; color: transparent; }
+.hwp-page-error { position: absolute; inset: 0; margin: 0; display: flex; align-items: center; justify-content: center; font: var(--font-size-ui) var(--font-ui); color: #555; }
 
 /* PowerPoint: thumbnail rail, the slide, notes under it; the show leaves only the slide on black. */
 .pptx-rail { flex-basis: 200px; display: flex; flex-direction: column; gap: 4px; padding: 8px 8px 8px 4px; background: var(--bg-inset); }

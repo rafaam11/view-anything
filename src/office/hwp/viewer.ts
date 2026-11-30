@@ -1,0 +1,202 @@
+// HWP/HWPX viewer, read-only. The engine (rhwp wasm) runs in a worker that holds the document;
+// this side lays out a placeholder per page from the sizes the engine reports, asks for the pages
+// near the reading position one at a time, and keeps only a few of them in the DOM.
+import "../office.css";
+import { platform } from "../../platform";
+import type { Viewer } from "../../registry";
+import { documentBar } from "../../ui/chrome";
+import { errorMessage } from "../../ui/strings";
+import { followLink } from "../links";
+import { officeStatusBar } from "../zoom";
+import { checkHwpBytes } from "./guard";
+import type { FailureCode, FromWorker, PageSize, TextRun, ToWorker } from "./protocol";
+import { sanitizePageSvg } from "./sanitize";
+import { layoutPages, PADDING, pageAt, pagesIn, plan } from "./schedule";
+import { copiedText, textLayer } from "./text-layer";
+
+const MAX_BYTES = 100 * 1024 * 1024;
+
+const MESSAGES: Partial<Record<FailureCode, string>> = {
+  password: "암호로 보호된 한글 문서는 열 수 없습니다.",
+  drm: "DRM으로 보호된 한글 문서는 열 수 없습니다.",
+  corrupt: "한글 파일이 손상되었거나 올바른 형식이 아닙니다.",
+  unsupported: "지원하지 않는 한글 문서 버전입니다.",
+};
+
+/** What the reader is told for a failure the worker reports; the engine's own text only as detail. */
+export function failureMessage(code: FailureCode, detail: string): string {
+  if (code === "engine") return `한글 문서 엔진(wasm)을 불러오지 못했습니다: ${detail}`;
+  return MESSAGES[code] ?? `한글 파일을 읽을 수 없습니다: ${detail}`;
+}
+
+export const PAGE_FAILED = "이 페이지를 표시하지 못했습니다.";
+export const ENGINE_STOPPED = "문서 엔진이 멈춰 남은 페이지를 표시할 수 없습니다. 파일을 다시 열어 주세요.";
+
+/** Starts the worker and opens the document in it; the worker is terminated when that fails. */
+async function openInWorker(bytes: ArrayBuffer): Promise<{ worker: Worker; sizes: PageSize[] }> {
+  let worker: Worker;
+  try {
+    worker = new Worker(new URL("./engine.worker.ts", import.meta.url), { type: "module" });
+  } catch (e) {
+    throw new Error(failureMessage("engine", errorMessage(e)));
+  }
+  const opened = new Promise<PageSize[]>((resolve, reject) => {
+    worker.onmessage = (e: MessageEvent<FromWorker>) => {
+      const m = e.data;
+      // The engine lays out at least one page even for an empty document.
+      if (m.type === "opened" && m.pages.length) resolve(m.pages);
+      else if (m.type === "opened") reject(new Error(failureMessage("corrupt", "")));
+      else if (m.type === "failed") reject(new Error(failureMessage(m.code, m.detail)));
+    };
+    worker.onerror = (e: ErrorEvent) => {
+      e.preventDefault();
+      reject(new Error(failureMessage("read", e.message || "문서 엔진이 멈췄습니다.")));
+    };
+  });
+  worker.postMessage({ type: "open", bytes } satisfies ToWorker, [bytes]);
+  try {
+    return { worker, sizes: await opened };
+  } catch (e) {
+    worker.terminate();
+    throw e;
+  }
+}
+
+const viewer: Viewer = {
+  async mount(el, path) {
+    if (await platform.fileSize(path) > MAX_BYTES) throw new Error("한글 파일이 100 MiB를 초과합니다.");
+    const bytes = await platform.readFileRaw(path);
+    checkHwpBytes(new Uint8Array(bytes));
+    const { worker, sizes } = await openInWorker(bytes);
+
+    const root = document.createElement("div"); root.className = "office-root hwp-root va-viewer"; root.dataset.office = "hwp";
+    const bar = document.createElement("header");
+    const banner = document.createElement("div"); banner.className = "va-banner"; banner.dataset.kind = "warning"; banner.hidden = true;
+    const body = document.createElement("div"); body.className = "office-body";
+    const scroll = document.createElement("div"); scroll.className = "hwp-scroll"; scroll.tabIndex = 0;
+    const pages = document.createElement("div"); pages.className = "hwp-pages";
+    const pageEls = sizes.map((size, i) => {
+      const page = document.createElement("div"); page.className = "hwp-page"; page.dataset.page = String(i);
+      page.style.width = `${size.width}px`; page.style.height = `${size.height}px`;
+      return page;
+    });
+    pages.append(...pageEls); scroll.append(pages); body.append(scroll);
+    const tops = layoutPages(sizes);
+    const widest = Math.max(...sizes.map(s => s.width));
+
+    let scale = 1;
+    const status = officeStatusBar(scroll, next => zoomTo(next), () =>
+      scroll.clientWidth > 0 ? Math.min(1, scroll.clientWidth / (widest + PADDING * 2)) : null);
+    documentBar(bar);
+    root.append(bar, banner, body, status.element); el.replaceChildren(root);
+
+    /** Rendered pages, failed pages, the one being rendered, and the pages wanted at the last update. */
+    const live = new Set<number>();
+    const failed = new Set<number>();
+    let pending: number | null = null;
+    let target = new Set<number>();
+    let stopped = false;
+
+    const show = (page: number, svg: string, text: TextRun[]) => {
+      const drawing = sanitizePageSvg(svg, page);
+      if (!drawing) { fail(page); return; }
+      pageEls[page].replaceChildren(textLayer(text, page), drawing);
+      live.add(page);
+    };
+    const fail = (page: number) => {
+      failed.add(page);
+      const note = document.createElement("p"); note.className = "hwp-page-error"; note.textContent = PAGE_FAILED;
+      pageEls[page].replaceChildren(note);
+    };
+    const drop = (page: number) => { pageEls[page].replaceChildren(); live.delete(page); };
+    const stop = () => {
+      if (stopped) return;
+      stopped = true; pending = null;
+      worker.terminate();
+      banner.textContent = ENGINE_STOPPED; banner.hidden = false;
+    };
+    /** Live pages the selection reaches: dropping one would take the selection with it. */
+    const selected = () => {
+      const kept = new Set<number>();
+      const selection = document.getSelection();
+      if (!selection?.rangeCount || selection.isCollapsed) return kept;
+      const range = selection.getRangeAt(0);
+      for (const page of live) if (range.intersectsNode(pageEls[page])) kept.add(page);
+      return kept;
+    };
+
+    /** Positions at 100%: the scroll offsets divided by the zoom. */
+    const update = () => {
+      const top = scroll.scrollTop / scale, height = scroll.clientHeight / scale;
+      const current = pageAt(tops, top + height / 3);
+      status.info([`${sizes.length}페이지 중 ${current + 1}페이지`, "읽기 전용"]);
+      if (stopped) return;
+      const next = plan({
+        visible: pagesIn(tops, sizes, top, top + height),
+        near: pagesIn(tops, sizes, top - height, top + 2 * height),
+        current, live, failed, keep: selected(), pending,
+      });
+      for (const page of next.evict) drop(page);
+      target = new Set(next.target);
+      if (next.request !== null) {
+        pending = next.request;
+        worker.postMessage({ type: "render", page: pending } satisfies ToWorker);
+      }
+    };
+    /** Where the pages start across the window at a zoom: centred while they are narrower than it. */
+    const inset = (s: number) => Math.max(0, (scroll.clientWidth - (widest + PADDING * 2) * s) / 2);
+    /** Keeps the point at the top third where it is (the top stays the top), and the horizontal centre. */
+    const zoomTo = (next: number) => {
+      const probe = scroll.clientHeight / 3, middle = scroll.clientWidth / 2;
+      const y = (scroll.scrollTop + probe) / scale;
+      const x = (scroll.scrollLeft + middle - inset(scale)) / scale;
+      const atTop = scroll.scrollTop === 0;
+      scale = next;
+      pages.style.zoom = String(next);
+      if (!atTop) scroll.scrollTop = y * next - probe;
+      scroll.scrollLeft = x * next + inset(next) - middle;
+      update();
+    };
+
+    worker.onmessage = (e: MessageEvent<FromWorker>) => {
+      const m = e.data;
+      if (m.type === "page") {
+        if (m.page !== pending) return;
+        pending = null;
+        // A page scrolled out of reach while it rendered is not put in.
+        if (target.has(m.page) && !live.has(m.page)) show(m.page, m.svg, m.text);
+        update();
+      } else if (m.type === "failed" && m.page !== undefined) {
+        if (m.page !== pending) return;
+        pending = null;
+        fail(m.page);
+        update();
+      } else if (m.type === "failed") {
+        stop();
+      }
+    };
+    worker.onerror = (e: ErrorEvent) => { e.preventDefault(); stop(); };
+    window.addEventListener("unload", () => worker.terminate(), { once: true });
+
+    scroll.addEventListener("click", e => followLink(e, pages));
+    document.addEventListener("copy", e => {
+      const text = copiedText(document.getSelection(), pages);
+      if (text === null || !e.clipboardData) return;
+      e.clipboardData.setData("text/plain", text);
+      e.preventDefault();
+    });
+    let frame = 0;
+    const later = () => { cancelAnimationFrame(frame); frame = requestAnimationFrame(update); };
+    scroll.addEventListener("scroll", later, { passive: true });
+    // A selection that ends keeps no page; ones it left behind can go.
+    document.addEventListener("selectionchange", later);
+    let resize = 0;
+    window.addEventListener("resize", () => {
+      cancelAnimationFrame(resize);
+      resize = requestAnimationFrame(() => { status.zoom.refit(); update(); });
+    });
+    status.zoom.fit();
+    scroll.focus({ preventScroll: true });
+  },
+};
+export default viewer;

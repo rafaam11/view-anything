@@ -18,6 +18,7 @@
   --office-word: #2b579a;
   --office-excel: #217346;
   --office-powerpoint: #c43e1c;
+  --office-hwp: #0f7b8a;
   --danger-text: #c42b1c;
   --warning: #9d5d00;
   --warning-bg: #fff4ce;
@@ -75,6 +76,7 @@
     --office-word: #6f9ce0;
     --office-excel: #4cb782;
     --office-powerpoint: #f07a5a;
+    --office-hwp: #4fb6c4;
     --accent-text: #60cdff;
     --danger-text: #ff99a4;
     --warning: #fce100;
@@ -103,6 +105,7 @@
   --office-word: #6f9ce0;
   --office-excel: #4cb782;
   --office-powerpoint: #f07a5a;
+  --office-hwp: #4fb6c4;
   --accent-text: #60cdff;
   --danger-text: #ff99a4;
   --warning: #fce100;

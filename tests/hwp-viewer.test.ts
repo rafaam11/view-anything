@@ -1,0 +1,304 @@
+// @vitest-environment happy-dom
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import type { FromWorker, PageSize, ToWorker } from "../src/office/hwp/protocol";
+import { layoutPages, PADDING } from "../src/office/hwp/schedule";
+
+const state = vi.hoisted(() => ({ bytes: new Uint8Array(), size: -1, opened: [] as string[] }));
+vi.mock("../src/platform", () => ({ platform: {
+  fileSize: async () => state.size >= 0 ? state.size : state.bytes.length,
+  readFileRaw: async () => state.bytes.slice().buffer,
+  openExternal: async (url: string) => { state.opened.push(url); },
+  alert: async () => {},
+} }));
+import viewer, { ENGINE_STOPPED, failureMessage, PAGE_FAILED } from "../src/office/hwp/viewer";
+
+const A4: PageSize = { width: 793.7, height: 1122.5 };
+const CFB = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1];
+
+/** Stands in for the engine worker: answers `open` with `reply`, records everything else. */
+class FakeWorker {
+  static all: FakeWorker[] = [];
+  static reply: FromWorker = { type: "opened", format: "hwp", pages: [A4] };
+  static throws = false;
+  onmessage: ((e: MessageEvent<FromWorker>) => void) | null = null;
+  onerror: ((e: ErrorEvent) => void) | null = null;
+  sent: ToWorker[] = [];
+  terminated = false;
+  constructor(readonly url: URL, readonly options: WorkerOptions) {
+    if (FakeWorker.throws) throw new Error("blocked");
+    FakeWorker.all.push(this);
+  }
+  postMessage(message: ToWorker) {
+    this.sent.push(message);
+    if (message.type === "open") queueMicrotask(() => this.send(FakeWorker.reply));
+  }
+  terminate() { this.terminated = true; }
+  send(message: FromWorker) { this.onmessage?.({ data: message } as MessageEvent<FromWorker>); }
+  crash(message: string) {
+    const event = new ErrorEvent("error", { message, cancelable: true });
+    this.onerror?.(event);
+    return event.defaultPrevented;
+  }
+  /** Pages asked for, in order. */
+  get renders() { return this.sent.flatMap(m => m.type === "render" ? [m.page] : []); }
+}
+const worker = () => FakeWorker.all[FakeWorker.all.length - 1];
+
+// happy-dom has no layout: the scroll box is 900×600 unless a test says otherwise, and scroll
+// offsets are stored as set.
+const box = { width: 900, height: 600 };
+const offsets = new WeakMap<Element, { top: number; left: number }>();
+const offset = (el: Element) => { let o = offsets.get(el); if (!o) offsets.set(el, o = { top: 0, left: 0 }); return o; };
+const scrollBox = (name: "clientWidth" | "clientHeight", value: () => number) =>
+  Object.defineProperty(HTMLElement.prototype, name, { configurable: true, get(this: HTMLElement) { return this.classList.contains("hwp-scroll") ? value() : 0; } });
+scrollBox("clientWidth", () => box.width);
+scrollBox("clientHeight", () => box.height);
+for (const name of ["scrollTop", "scrollLeft"] as const) {
+  Object.defineProperty(HTMLElement.prototype, name, {
+    configurable: true,
+    get(this: HTMLElement) { return offset(this)[name === "scrollTop" ? "top" : "left"]; },
+    set(this: HTMLElement, v: number) { offset(this)[name === "scrollTop" ? "top" : "left"] = v; },
+  });
+}
+vi.stubGlobal("Worker", FakeWorker);
+
+const frame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+const svg = (body = "") => `<svg xmlns="http://www.w3.org/2000/svg" width="793.3" height="1122" viewBox="0 0 793.3 1122">${body}</svg>`;
+const run = (text: string, y = 100) => ({ text, x: 50, y, w: 40, size: 12, sep: "" as const });
+
+async function open(pages: PageSize[] = Array(10).fill(A4)) {
+  state.bytes = new Uint8Array(64); state.bytes.set(CFB);
+  FakeWorker.reply = { type: "opened", format: "hwp", pages };
+  const root = document.createElement("div"); document.body.append(root);
+  await viewer.mount(root, "a.hwp");
+  const scroll = root.querySelector<HTMLElement>(".hwp-scroll")!;
+  const page = (n: number) => root.querySelector<HTMLElement>(`.hwp-page[data-page="${n}"]`)!;
+  const status = () => root.querySelector(".office-status-info")!.textContent;
+  const scrollTo = async (top: number) => { scroll.scrollTop = top; scroll.dispatchEvent(new Event("scroll")); await frame(); };
+  return { root, scroll, page, status, scrollTo, w: worker() };
+}
+
+beforeEach(() => {
+  state.size = -1; state.opened = [];
+  FakeWorker.all = []; FakeWorker.throws = false;
+  box.width = 900; box.height = 600;
+  document.body.replaceChildren();
+});
+afterEach(() => { document.getSelection()?.removeAllRanges(); });
+
+test("files over 100 MiB and files that are not hwp are refused before the engine starts", async () => {
+  state.size = 101 * 1024 * 1024;
+  await expect(viewer.mount(document.createElement("div"), "big.hwp")).rejects.toThrow("한글 파일이 100 MiB를 초과합니다.");
+  state.size = -1; state.bytes = new TextEncoder().encode("plain text, renamed");
+  await expect(viewer.mount(document.createElement("div"), "fake.hwp")).rejects.toThrow("한글 파일이 손상되었거나 올바른 형식이 아닙니다.");
+  expect(FakeWorker.all).toEqual([]);
+});
+
+test("every failure the worker reports has its own message, and the worker is let go", async () => {
+  state.bytes = new Uint8Array(64); state.bytes.set(CFB);
+  const cases: [FromWorker & { type: "failed" }, string][] = [
+    [{ type: "failed", code: "password", detail: "비밀번호가 필요한 문서" }, "암호로 보호된 한글 문서는 열 수 없습니다."],
+    [{ type: "failed", code: "drm", detail: "DRM_PROTECTED" }, "DRM으로 보호된 한글 문서는 열 수 없습니다."],
+    [{ type: "failed", code: "corrupt", detail: "CFB 오류" }, "한글 파일이 손상되었거나 올바른 형식이 아닙니다."],
+    [{ type: "failed", code: "unsupported", detail: "지원하지 않는 HWP3" }, "지원하지 않는 한글 문서 버전입니다."],
+    [{ type: "failed", code: "engine", detail: "CompileError" }, "한글 문서 엔진(wasm)을 불러오지 못했습니다: CompileError"],
+    [{ type: "failed", code: "read", detail: "unreachable" }, "한글 파일을 읽을 수 없습니다: unreachable"],
+  ];
+  for (const [reply, message] of cases) {
+    FakeWorker.reply = reply;
+    await expect(viewer.mount(document.createElement("div"), "a.hwp")).rejects.toThrow(message);
+    expect(worker().terminated, reply.code).toBe(true);
+  }
+  FakeWorker.reply = { type: "opened", format: "hwp", pages: [] };
+  await expect(viewer.mount(document.createElement("div"), "a.hwp")).rejects.toThrow(failureMessage("corrupt", ""));
+  expect(worker().terminated).toBe(true);
+});
+
+test("a worker that cannot start or dies while opening is reported", async () => {
+  state.bytes = new Uint8Array(64); state.bytes.set(CFB);
+  FakeWorker.throws = true;
+  await expect(viewer.mount(document.createElement("div"), "a.hwp")).rejects.toThrow("한글 문서 엔진(wasm)을 불러오지 못했습니다: blocked");
+  FakeWorker.throws = false;
+  FakeWorker.reply = { type: "page", page: 9, svg: "", text: [] }; // ignored: only `opened` or `failed` settle the open
+  const mounting = viewer.mount(document.createElement("div"), "a.hwp");
+  mounting.catch(() => {});
+  await vi.waitFor(() => { expect(worker()?.sent).toHaveLength(1); });
+  expect(worker().crash("RuntimeError: unreachable")).toBe(true);
+  await expect(mounting).rejects.toThrow("한글 파일을 읽을 수 없습니다: RuntimeError: unreachable");
+  expect(worker().terminated).toBe(true);
+});
+
+test("the document is handed to a module worker; each page gets a placeholder of its size", async () => {
+  const LANDSCAPE = { width: 1122.5, height: 793.7 };
+  const { root, page, status, w } = await open([A4, LANDSCAPE]);
+  expect(w.url.pathname).toMatch(/engine\.worker\.ts$/);
+  expect(w.options).toEqual({ type: "module" });
+  expect(w.sent[0]).toMatchObject({ type: "open" });
+  expect((w.sent[0] as { bytes: ArrayBuffer }).bytes.byteLength).toBe(64);
+  expect(root.querySelector(".office-root")!.getAttribute("data-office")).toBe("hwp");
+  expect(root.querySelectorAll(".hwp-page")).toHaveLength(2);
+  expect([page(1).style.width, page(1).style.height]).toEqual(["1122.5px", "793.7px"]);
+  expect(status()).toBe("2페이지 중 1페이지   읽기 전용");
+  // The landscape page is the widest: 1122.5 + 48 does not fit 900, so the zoom fits it.
+  expect(root.querySelector(".office-zoom")!.textContent).toBe(`${Math.round(900 / (1122.5 + PADDING * 2) * 100)}%`);
+});
+
+test("pages are asked for one at a time, nearest first, and put in as they come", async () => {
+  const { page, w } = await open();
+  expect(w.renders).toEqual([0]);
+  w.send({ type: "page", page: 0, svg: svg('<rect width="10" height="10"/>'), text: [run("첫 줄")] });
+  // The second page starts within a screen below the first.
+  expect(w.renders).toEqual([0, 1]);
+  expect(page(0).querySelector(":scope > svg rect")).not.toBeNull();
+  expect(page(0).querySelector(".hwp-text > span")!.textContent).toBe("첫 줄");
+  // Text layer first, drawing over it.
+  expect([...page(0).children].map(c => c.localName)).toEqual(["div", "svg"]);
+  w.send({ type: "page", page: 1, svg: svg(), text: [] });
+  expect(w.renders).toEqual([0, 1]);
+});
+
+test("scrolling away drops far pages, a late answer for one is thrown away, failed pages are not asked again", async () => {
+  const { page, status, scrollTo, w } = await open();
+  const tops = layoutPages(Array(10).fill(A4));
+  w.send({ type: "page", page: 0, svg: svg(), text: [] });
+  w.send({ type: "page", page: 1, svg: svg(), text: [] });
+  await scrollTo(tops[5]);
+  expect(status()).toBe("10페이지 중 6페이지   읽기 전용");
+  expect(page(0).childElementCount + page(1).childElementCount).toBe(0);
+  expect(w.renders.slice(2)).toEqual([5]);
+  // Back at the top before page 5 arrives: nothing new is asked while it is out.
+  await scrollTo(0);
+  expect(w.renders.slice(2)).toEqual([5]);
+  w.send({ type: "page", page: 7, svg: svg(), text: [] }); // never asked: ignored
+  w.send({ type: "page", page: 5, svg: svg(), text: [] });
+  expect(page(5).childElementCount).toBe(0);
+  expect(w.renders.slice(2)).toEqual([5, 0]);
+  w.send({ type: "failed", code: "render", detail: "panic", page: 0 });
+  expect(page(0).textContent).toBe(PAGE_FAILED);
+  expect(w.renders.slice(2)).toEqual([5, 0, 1]);
+  w.send({ type: "page", page: 1, svg: "<html/>", text: [] }); // not an SVG document
+  expect(page(1).textContent).toBe(PAGE_FAILED);
+  // Rendered at first, asked again after being dropped, then failed: never asked a third time.
+  await scrollTo(tops[5]);
+  await scrollTo(0);
+  expect(w.renders.filter(p => p < 2)).toEqual([0, 1, 0, 1]);
+});
+
+test("no more than six pages are kept, and the ones a selection reaches stay", async () => {
+  box.height = 200; // a short window over small pages: 4 visible, 9 within a screen
+  const small = Array(30).fill({ width: 300, height: 20 });
+  const { page, scrollTo, w } = await open(small);
+  const tops = layoutPages(small);
+  /** Answers every request, including the ones each answer leads to. */
+  let answered = 0;
+  const settle = () => {
+    while (answered < w.renders.length) {
+      const p = w.renders[answered++];
+      w.send({ type: "page", page: p, svg: svg(), text: [run(`쪽 ${p}`)] });
+    }
+  };
+  settle();
+  const live = () => [...document.querySelectorAll(".hwp-page")].filter(p => p.querySelector("svg")).map(p => Number((p as HTMLElement).dataset.page));
+  expect(live()).toHaveLength(6);
+  expect(live()).toContain(0);
+  const range = document.createRange(); range.selectNodeContents(page(0).querySelector(".hwp-text > span")!);
+  document.getSelection()!.addRange(range);
+  await scrollTo(tops[15]);
+  settle();
+  expect(live()).toContain(0);
+  expect(live().filter(p => p !== 0)).toHaveLength(6);
+  document.getSelection()!.removeAllRanges();
+  document.dispatchEvent(new Event("selectionchange"));
+  await frame();
+  expect(live()).not.toContain(0);
+  expect(live().length).toBeLessThanOrEqual(6);
+});
+
+test("copy takes the text layer's runs with their separators", async () => {
+  const { page, w } = await open();
+  w.send({ type: "page", page: 0, svg: svg(), text: [run("첫 칸"), { ...run("둘째 칸"), sep: "\t" }, { ...run("셋째 칸", 120), sep: "\n" }] });
+  const spans = page(0).querySelectorAll(".hwp-text > span");
+  const range = document.createRange();
+  range.setStart(spans[0].firstChild!, 2); range.setEnd(spans[2].firstChild!, 2);
+  document.getSelection()!.addRange(range);
+  const data = new DataTransfer();
+  const event = new ClipboardEvent("copy", { clipboardData: data, bubbles: true, cancelable: true });
+  page(0).dispatchEvent(event);
+  expect(event.defaultPrevented).toBe(true);
+  expect(data.getData("text/plain")).toBe("칸\t둘째 칸\n셋째");
+});
+
+test("only web and mail links open, outside the app", async () => {
+  const { page, w } = await open();
+  w.send({ type: "page", page: 0, svg: svg(
+    '<a href="https://example.com/a%20b"><rect id="web" width="5" height="5"/></a>'
+    + '<a href="javascript:alert(1)"><rect id="js" width="5" height="5"/></a>'
+    + '<a href="mailto:x@example.com"><rect id="mail" width="5" height="5"/></a>'), text: [] });
+  const click = (id: string) => {
+    const event = new MouseEvent("click", { bubbles: true, cancelable: true });
+    page(0).querySelector(`#hwp-p0-${id}`)!.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+  expect(click("web")).toBe(true);
+  expect(click("js")).toBe(false); // the sanitizer took its href: not a link any more
+  expect(click("mail")).toBe(true);
+  await vi.waitFor(() => expect(state.opened).toEqual(["https://example.com/a%20b", "mailto:x@example.com"]));
+});
+
+test("zoom scales the pages and keeps the reading position; fit follows the window", async () => {
+  const { root, scroll } = await open();
+  const pages = root.querySelector<HTMLElement>(".hwp-pages")!;
+  const percent = () => root.querySelector(".office-zoom")!.textContent;
+  expect(percent()).toBe("100%"); // 793.7 + 48 fits 900: never above 100%
+  scroll.scrollTop = 1000;
+  root.querySelector<HTMLInputElement>(".office-zoom-slider")!.value = "100";
+  root.querySelector<HTMLInputElement>(".office-zoom-slider")!.dispatchEvent(new Event("input"));
+  expect(percent()).toBe("400%");
+  expect(pages.style.zoom).toBe("4");
+  // The point a third down the window stays there: (1000 + 200) × 4 − 200.
+  expect(scroll.scrollTop).toBe(4600);
+  // The horizontal centre of the pages stays in the middle: (793.7 + 48) / 2 × 4 − 450.
+  expect(scroll.scrollLeft).toBeCloseTo(((793.7 + PADDING * 2) / 2) * 4 - 450, 6);
+  // At 400% the window shows a quarter of the height in page units.
+  expect(root.querySelector(".office-status-info")!.textContent).toBe("10페이지 중 2페이지   읽기 전용");
+  box.width = 420;
+  window.dispatchEvent(new Event("resize")); await frame();
+  expect(percent()).toBe("400%"); // set by hand: the window does not change it
+  root.querySelector<HTMLElement>('[aria-label="창에 맞춤"]')!.click();
+  expect(percent()).toBe(`${Math.round(420 / (793.7 + PADDING * 2) * 100)}%`);
+  box.width = 2000;
+  window.dispatchEvent(new Event("resize")); await frame();
+  expect(percent()).toBe("100%");
+});
+
+test("the top stays the top when zooming", async () => {
+  const { root, scroll } = await open();
+  root.querySelector<HTMLElement>('[aria-label="확대"]')!.click();
+  expect(root.querySelector(".office-zoom")!.textContent).toBe("125%");
+  expect(scroll.scrollTop).toBe(0);
+});
+
+test("an engine that stops leaves a banner and asks nothing more", async () => {
+  const { root, scrollTo, w } = await open();
+  const banner = root.querySelector<HTMLElement>(".va-banner")!;
+  expect(banner.hidden).toBe(true);
+  w.send({ type: "failed", code: "engine", detail: "gone" });
+  expect(banner.hidden).toBe(false);
+  expect(banner.textContent).toBe(ENGINE_STOPPED);
+  expect(w.terminated).toBe(true);
+  const asked = w.renders.length;
+  await scrollTo(5000);
+  expect(w.renders).toHaveLength(asked);
+  expect(root.querySelector(".office-status-info")!.textContent).toMatch(/^10페이지 중 \d+페이지/);
+
+  const second = await open();
+  expect(second.w.crash("RangeError: Maximum call stack size exceeded")).toBe(true);
+  expect(second.root.querySelector<HTMLElement>(".va-banner")!.hidden).toBe(false);
+  expect(second.w.terminated).toBe(true);
+});
+
+test("closing the window ends the worker", async () => {
+  const { w } = await open();
+  window.dispatchEvent(new Event("unload"));
+  expect(w.terminated).toBe(true);
+});
