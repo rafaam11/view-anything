@@ -119,6 +119,24 @@ export function wholeDocument(selection: Selection | null, pages: Node): boolean
 }
 
 /**
+ * The paragraph a span is in, for a triple click: back to the span that starts it (a tab or a
+ * line break before it, or the layer's first span) and on while the next span joins it as it is.
+ * Each span is placed on its own, so the browser would take a single word for the paragraph.
+ */
+export function paragraphRange(span: Element): Range {
+  // The end marker may sit between the spans (see selectionGuard): it is skipped, not a boundary.
+  const runs = [...(span.parentElement?.children ?? [])].filter(el => runOf.has(el));
+  let from = Math.max(0, runs.indexOf(span)), to = from;
+  while (from > 0 && runOf.get(runs[from])?.sep === "") from--;
+  while (to + 1 < runs.length && runOf.get(runs[to + 1])?.sep === "") to++;
+  const first = runs[from] ?? span, last = runs[to] ?? span;
+  const range = document.createRange();
+  range.setStart(first, 0);
+  range.setEnd(last, last.childNodes.length);
+  return range;
+}
+
+/**
  * Keeps a drag over the empty parts of a page from selecting everything to the end of the page,
  * as PDF.js does with its endOfContent. Between the spans the pointer is over the layer itself,
  * which the browser reads as the layer's end. While a drag selects, each layer the selection

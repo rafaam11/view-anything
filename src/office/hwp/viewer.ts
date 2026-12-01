@@ -13,7 +13,7 @@ import { checkHwpBytes } from "./guard";
 import type { FailureCode, FromWorker, PageSize, TextRun, ToWorker } from "./protocol";
 import { sanitizePageSvg } from "./sanitize";
 import { layoutPages, PADDING, pageAt, pagesIn, plan } from "./schedule";
-import { copiedText, selectionGuard, textLayer, wholeDocument } from "./text-layer";
+import { copiedText, paragraphRange, selectionGuard, textLayer, wholeDocument } from "./text-layer";
 
 const MAX_BYTES = 100 * 1024 * 1024;
 
@@ -222,6 +222,14 @@ const viewer: Viewer = {
       if ((e.target as Element | null)?.closest?.("input:not([type=range]), textarea, [contenteditable=true]")) return;
       e.preventDefault();
       document.getSelection()?.selectAllChildren(pages);
+    });
+    pages.addEventListener("mousedown", e => {
+      const span = e.button === 0 && e.detail >= 3 ? (e.target as Element | null)?.closest?.(".hwp-text > span") : null;
+      if (!span) return;
+      e.preventDefault();
+      const selection = document.getSelection();
+      selection?.removeAllRanges();
+      selection?.addRange(paragraphRange(span));
     });
     let frame = 0;
     const later = () => { cancelAnimationFrame(frame); frame = requestAnimationFrame(update); };

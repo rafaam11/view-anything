@@ -352,6 +352,23 @@ test("a copy of the whole document that cannot be made says why", async () => {
   expect(w.sent.filter(m => m.type === "text")).toHaveLength(4);
 });
 
+test("a triple click selects the paragraph under the pointer", async () => {
+  const { page, w } = await open();
+  w.send({ type: "page", page: 0, svg: svg(), text: [
+    { ...run("첫 줄"), charX: [0, 10, 20, 30] }, { ...run("이어진 글"), charX: [0, 10, 20, 30, 40, 50] },
+    { ...run("다음 문단", 120), charX: [0, 10, 20, 30, 40, 50], sep: "\n" },
+  ] });
+  const spans = page(0).querySelectorAll(".hwp-text > span");
+  const press = (detail: number) => {
+    const event = new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0, detail });
+    spans[4].dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+  expect(press(2)).toBe(false); // a double click is the browser's word
+  expect(press(3)).toBe(true);
+  expect(copy().data.getData("text/plain")).toBe("첫 줄이어진 글");
+});
+
 test("only web and mail links open, outside the app", async () => {
   const { page, w } = await open();
   w.send({ type: "page", page: 0, svg: svg(

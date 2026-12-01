@@ -10,7 +10,7 @@ vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
 } as unknown as CanvasRenderingContext2D);
 import type { TextRun } from "../src/office/hwp/protocol";
 import {
-  copiedText, documentText, fontFamily, segments, selectionGuard, textLayer, wholeDocument,
+  copiedText, documentText, fontFamily, paragraphRange, segments, selectionGuard, textLayer, wholeDocument,
 } from "../src/office/hwp/text-layer";
 
 /** A run at (10, 20) whose characters are `step` px apart unless `charX` says otherwise. */
@@ -122,6 +122,32 @@ test("the document's text is what copying every page would give, and selecting a
   expect(wholeDocument(selection, pages)).toBe(false);
   expect(wholeDocument(null, pages)).toBe(false);
   selection.removeAllRanges();
+});
+
+test("a paragraph runs from the span after a tab or a line break to the last span joined to it, within one layer", () => {
+  const first = textLayer([run("첫 칸"), run("둘째 칸", "\t"), run("셋째 줄", "\n"), run("이어진 글", "")], 0);
+  const second = textLayer([run("다음 쪽")], 1);
+  const pages = document.createElement("div");
+  pages.append(first, second);
+  document.body.replaceChildren(pages);
+  // 첫 / ␠ / 칸 | 둘째 / ␠ / 칸 | 셋째 / ␠ / 줄 / 이어진 / ␠ / 글
+  const spans = spansOf(first);
+  const text = (span: Element) => {
+    const selection = document.getSelection()!;
+    selection.removeAllRanges(); selection.addRange(paragraphRange(span));
+    return copiedText(selection, pages);
+  };
+  expect(text(spans[1])).toBe("첫 칸"); // the layer's first span starts it
+  expect(text(spans[3])).toBe("둘째 칸"); // a cell: up to the next tab or line break
+  expect(text(spans[5])).toBe("둘째 칸");
+  expect(text(spans[11])).toBe("셋째 줄이어진 글"); // the layer's last span ends it, not the next page
+  expect(text(spansOf(second)[2])).toBe("다음 쪽");
+
+  // The end marker between the spans, as a drag leaves it: skipped.
+  first.insertBefore(first.querySelector(".hwp-text-end")!, spans[8]);
+  expect(text(spans[10])).toBe("셋째 줄이어진 글");
+  expect(text(spans[6])).toBe("셋째 줄이어진 글");
+  document.getSelection()!.removeAllRanges();
 });
 
 test("while a drag selects, the end marker follows the end being moved, and only on the layers it reaches", () => {
