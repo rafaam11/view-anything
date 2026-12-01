@@ -26,7 +26,8 @@ const viewer: Viewer = {
     const navTitle = document.createElement("h2"); navTitle.className = "office-pane-title"; navTitle.textContent = "탐색";
     const navList = document.createElement("div"); navList.className = "docx-nav-list";
     nav.append(navTitle, navList);
-    const scroll = document.createElement("div"); scroll.className = "docx-scroll";
+    // Focusable, as the other Office viewers' areas are: the zoom controls hand the keys back to it.
+    const scroll = document.createElement("div"); scroll.className = "docx-scroll"; scroll.tabIndex = 0;
     const styles = document.createElement("div"); styles.hidden = true;
     const pages = document.createElement("div"); pages.className = "docx-pages";
     scroll.append(pages); body.append(nav, scroll);

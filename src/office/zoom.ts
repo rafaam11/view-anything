@@ -51,12 +51,24 @@ export function officeStatusBar(
     fit() { fitted = true; show(fitScale() ?? 1); },
     refit() { if (fitted) show(fitScale() ?? 1); },
   };
-  out.onclick = () => zoom.set(scale / 1.25);
-  into.onclick = () => zoom.set(scale * 1.25);
-  percent.onclick = () => zoom.set(1);
-  fitButton.onclick = () => zoom.fit();
+  // After a click or a drag the keys go back to the page, so PageDown scrolls rather than moving
+  // the slider or pressing nothing. The keyboard's own use (Tab, arrows, Enter) keeps its focus,
+  // and the shortcuts' click() has no pointer (detail 0).
+  const back = () => area.focus({ preventScroll: true });
+  const pressed = (run: () => void) => (e: MouseEvent) => { run(); if (e.detail > 0) back(); };
+  out.onclick = pressed(() => zoom.set(scale / 1.25));
+  into.onclick = pressed(() => zoom.set(scale * 1.25));
+  percent.onclick = pressed(() => zoom.set(1));
+  fitButton.onclick = pressed(() => zoom.fit());
   // Snaps to 100% near the centre, as Office's slider does.
   slider.oninput = () => { const v = Number(slider.value); zoom.set(Math.abs(v - 50) < 1.5 ? 1 : sliderToScale(v)); };
+  const release = () => {
+    window.removeEventListener("pointerup", release); window.removeEventListener("pointercancel", release);
+    back();
+  };
+  slider.addEventListener("pointerdown", () => {
+    window.addEventListener("pointerup", release); window.addEventListener("pointercancel", release);
+  });
   area.addEventListener("wheel", e => {
     if (!e.ctrlKey || !e.deltaY) return;
     e.preventDefault();
