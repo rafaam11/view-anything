@@ -44,8 +44,9 @@ try {
     if(ext==='txt')assert.equal(await p.getByLabel('텍스트 내용').inputValue(),'원문 보존\nsecond line\n');
     if(ext==='png')await p.waitForFunction(()=>document.querySelector('.image-area img')?.naturalWidth===160);
     if(ext==='pdf'||ext==='docx')await p.getByText('needle desktop test',{exact:true}).waitFor();
-    // The engine's transparent text layer; its first run is "needle desktop test " (the sentence splits at the font change).
-    if(ext==='hwpx')await p.locator('.hwp-text span',{hasText:'needle desktop test'}).first().waitFor();
+    // The engine's transparent text layer; its first run is "needle desktop test " (the sentence splits at the font change),
+    // with a span for each word and each space, so the layer as a whole holds the sentence.
+    if(ext==='hwpx')await p.locator('.hwp-text',{hasText:'needle desktop test'}).first().waitFor();
     if(ext==='pcd')await p.waitForFunction(()=>document.querySelector('.va3d-status')?.textContent.includes('점 8'));
     await p.screenshot({path:path.join(evidence,`installed-${ext}.png`)});
   }
