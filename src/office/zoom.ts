@@ -5,9 +5,11 @@ import { iconButton, textButton } from "../ui/icons";
  * (−, slider, +, the percentage, fit). The slider is linear on each side of its centre, which is
  * 100%: 10% at the left end, 400% at the right. Ctrl+wheel over `area` and Ctrl+= / Ctrl+- / Ctrl+0
  * do the same. `apply` lays the content out for a scale; `fitScale` is the scale that fits the
- * window, or null when there is nothing to fit yet (100% then).
+ * window, or null when there is nothing to fit yet (100% then). The wheel also gives `apply` the
+ * pointer, for a viewer that keeps what is under it in place.
  */
-export type Zoom = { scale(): number; set(scale: number): void; fit(): void; refit(): void };
+export type ZoomAnchor = { x: number; y: number };
+export type Zoom = { scale(): number; set(scale: number, anchor?: ZoomAnchor): void; fit(): void; refit(): void };
 export type StatusBar = { element: HTMLElement; zoom: Zoom; info(parts: string[]): void };
 
 const MIN = 0.1, MAX = 4;
@@ -19,7 +21,11 @@ export function scaleToSlider(scale: number): number {
   return scale <= 1 ? ((scale - MIN) / (1 - MIN)) * 50 : 50 + ((scale - 1) / (MAX - 1)) * 50;
 }
 
-export function officeStatusBar(area: HTMLElement, apply: (scale: number) => void, fitScale: () => number | null = () => null): StatusBar {
+export function officeStatusBar(
+  area: HTMLElement,
+  apply: (scale: number, anchor?: ZoomAnchor) => void,
+  fitScale: () => number | null = () => null,
+): StatusBar {
   const element = document.createElement("footer"); element.className = "office-statusbar";
   const info = document.createElement("span"); info.className = "office-status-info"; info.setAttribute("role", "status");
   const out = iconButton("축소", "minus", "Ctrl+-"), into = iconButton("확대", "plus", "Ctrl+=");
@@ -31,17 +37,17 @@ export function officeStatusBar(area: HTMLElement, apply: (scale: number) => voi
   zoomGroup.append(out, slider, into, percent, fitButton);
   element.append(info, zoomGroup);
   let scale = 1, fitted = true;
-  const show = (value: number) => {
+  const show = (value: number, anchor?: ZoomAnchor) => {
     scale = Math.min(MAX, Math.max(MIN, value));
     percent.textContent = `${Math.round(scale * 100)}%`;
     slider.value = String(scaleToSlider(scale));
     slider.setAttribute("aria-valuetext", percent.textContent);
     out.disabled = scale <= MIN; into.disabled = scale >= MAX;
-    apply(scale);
+    apply(scale, anchor);
   };
   const zoom: Zoom = {
     scale: () => scale,
-    set(value) { fitted = false; show(value); },
+    set(value, anchor) { fitted = false; show(value, anchor); },
     fit() { fitted = true; show(fitScale() ?? 1); },
     refit() { if (fitted) show(fitScale() ?? 1); },
   };
@@ -54,7 +60,7 @@ export function officeStatusBar(area: HTMLElement, apply: (scale: number) => voi
   area.addEventListener("wheel", e => {
     if (!e.ctrlKey || !e.deltaY) return;
     e.preventDefault();
-    zoom.set(scale * Math.exp(-Math.max(-300, Math.min(300, e.deltaY * (e.deltaMode === 1 ? 16 : 1))) * 0.002));
+    zoom.set(scale * Math.exp(-Math.max(-300, Math.min(300, e.deltaY * (e.deltaMode === 1 ? 16 : 1))) * 0.002), { x: e.clientX, y: e.clientY });
   }, { passive: false });
   window.addEventListener("keydown", e => {
     if (!e.ctrlKey || e.altKey || document.querySelector("dialog[open]")) return;

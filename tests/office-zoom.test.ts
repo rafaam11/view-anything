@@ -29,3 +29,25 @@ test("the status bar zooms by buttons, slider (snapping to 100%), percentage and
   bar.info(["슬라이드 1/2", "", "읽기 전용"]);
   expect(bar.element.querySelector("[role=status]")!.textContent).toBe("슬라이드 1/2   읽기 전용");
 });
+
+test("Ctrl+wheel zooms around the pointer; the buttons and slider give no pointer", () => {
+  const area = document.createElement("div");
+  const applied: [number, unknown][] = [];
+  const bar = officeStatusBar(area, (s, anchor) => applied.push([s, anchor]));
+  document.body.append(area, bar.element);
+  // happy-dom's WheelEvent leaves out the modifier and the position.
+  const wheel = (ctrlKey: boolean) => {
+    const event = new WheelEvent("wheel", { deltaY: -100, cancelable: true });
+    for (const [key, value] of Object.entries({ ctrlKey, clientX: 120, clientY: 80 })) Object.defineProperty(event, key, { value });
+    area.dispatchEvent(event);
+    return event;
+  };
+  wheel(false);
+  expect(applied).toEqual([]); // no Ctrl: the page scrolls instead
+  const event = wheel(true);
+  expect(event.defaultPrevented).toBe(true);
+  expect(applied.at(-1)![0]).toBeCloseTo(Math.exp(0.2), 10);
+  expect(applied.at(-1)![1]).toEqual({ x: 120, y: 80 });
+  bar.element.querySelector<HTMLButtonElement>('[aria-label="확대"]')!.click();
+  expect(applied.at(-1)![1]).toBeUndefined();
+});

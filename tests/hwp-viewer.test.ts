@@ -293,6 +293,38 @@ test("the top stays the top when zooming", async () => {
   expect(scroll.scrollTop).toBe(0);
 });
 
+test("Ctrl+wheel keeps the point under the pointer where it is, at the top as well", async () => {
+  const { root, scroll } = await open();
+  const pages = root.querySelector<HTMLElement>(".hwp-pages")!;
+  // The scroll box starts 40px down and 10px across the window.
+  vi.spyOn(scroll, "getBoundingClientRect").mockReturnValue({ top: 40, left: 10, right: 910, bottom: 640, width: 900, height: 600, x: 10, y: 40 } as DOMRect);
+  const scale = () => Number(pages.style.zoom);
+  const inset = (s: number) => Math.max(0, (900 - (793.7 + PADDING * 2) * s) / 2);
+  /** The point under the pointer, in 100% units. */
+  const under = (x: number, y: number) => [(scroll.scrollLeft + x - 10 - inset(scale())) / scale(), (scroll.scrollTop + y - 40) / scale()];
+  // happy-dom's WheelEvent leaves out the modifier and the position.
+  const wheel = (clientX: number, clientY: number, deltaY: number) => {
+    const event = new WheelEvent("wheel", { deltaY, bubbles: true, cancelable: true });
+    for (const [key, value] of Object.entries({ ctrlKey: true, clientX, clientY })) Object.defineProperty(event, key, { value });
+    scroll.dispatchEvent(event);
+  };
+
+  scroll.scrollTop = 1000;
+  const before = under(310, 190);
+  wheel(310, 190, -100);
+  expect(scale()).toBeCloseTo(Math.exp(0.2), 6);
+  const after = under(310, 190);
+  expect(after[0]).toBeCloseTo(before[0], 6);
+  expect(after[1]).toBeCloseTo(before[1], 6);
+
+  // At the top the page moves up too, so what is under the pointer stays.
+  scroll.scrollTop = 0; scroll.scrollLeft = 0;
+  const top = under(500, 340);
+  wheel(500, 340, -100);
+  expect(scroll.scrollTop).toBeGreaterThan(0);
+  expect(under(500, 340)[1]).toBeCloseTo(top[1], 6);
+});
+
 test("an engine that stops leaves a banner and asks nothing more", async () => {
   const { root, scrollTo, w } = await open();
   const banner = root.querySelector<HTMLElement>(".va-banner")!;

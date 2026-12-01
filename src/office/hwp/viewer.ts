@@ -7,7 +7,7 @@ import type { Viewer } from "../../registry";
 import { documentBar } from "../../ui/chrome";
 import { errorMessage } from "../../ui/strings";
 import { followLink } from "../links";
-import { officeStatusBar } from "../zoom";
+import { officeStatusBar, type ZoomAnchor } from "../zoom";
 import { checkHwpBytes } from "./guard";
 import type { FailureCode, FromWorker, PageSize, TextRun, ToWorker } from "./protocol";
 import { sanitizePageSvg } from "./sanitize";
@@ -85,7 +85,7 @@ const viewer: Viewer = {
     const widest = Math.max(...sizes.map(s => s.width));
 
     let scale = 1;
-    const status = officeStatusBar(scroll, next => zoomTo(next), () =>
+    const status = officeStatusBar(scroll, (next, anchor) => zoomTo(next, anchor), () =>
       scroll.clientWidth > 0 ? Math.min(1, scroll.clientWidth / (widest + PADDING * 2)) : null);
     documentBar(bar);
     root.append(bar, banner, body, status.element); el.replaceChildren(root);
@@ -145,12 +145,17 @@ const viewer: Viewer = {
     };
     /** Where the pages start across the window at a zoom: centred while they are narrower than it. */
     const inset = (s: number) => Math.max(0, (scroll.clientWidth - (widest + PADDING * 2) * s) / 2);
-    /** Keeps the point at the top third where it is (the top stays the top), and the horizontal centre. */
-    const zoomTo = (next: number) => {
-      const probe = scroll.clientHeight / 3, middle = scroll.clientWidth / 2;
+    /**
+     * Keeps the point under the pointer where it is (Ctrl+wheel), or else the point at the top third
+     * (the top stays the top) and the horizontal centre.
+     */
+    const zoomTo = (next: number, anchor?: ZoomAnchor) => {
+      const box = anchor ? scroll.getBoundingClientRect() : null;
+      const probe = box && anchor ? anchor.y - box.top : scroll.clientHeight / 3;
+      const middle = box && anchor ? anchor.x - box.left : scroll.clientWidth / 2;
       const y = (scroll.scrollTop + probe) / scale;
       const x = (scroll.scrollLeft + middle - inset(scale)) / scale;
-      const atTop = scroll.scrollTop === 0;
+      const atTop = !anchor && scroll.scrollTop === 0;
       scale = next;
       pages.style.zoom = String(next);
       if (!atTop) scroll.scrollTop = y * next - probe;
