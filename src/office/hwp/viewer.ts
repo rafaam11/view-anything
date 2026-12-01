@@ -12,7 +12,7 @@ import { checkHwpBytes } from "./guard";
 import type { FailureCode, FromWorker, PageSize, TextRun, ToWorker } from "./protocol";
 import { sanitizePageSvg } from "./sanitize";
 import { layoutPages, PADDING, pageAt, pagesIn, plan } from "./schedule";
-import { copiedText, textLayer } from "./text-layer";
+import { copiedText, selectionGuard, textLayer } from "./text-layer";
 
 const MAX_BYTES = 100 * 1024 * 1024;
 
@@ -188,8 +188,15 @@ const viewer: Viewer = {
     let frame = 0;
     const later = () => { cancelAnimationFrame(frame); frame = requestAnimationFrame(update); };
     scroll.addEventListener("scroll", later, { passive: true });
-    // A selection that ends keeps no page; ones it left behind can go.
-    document.addEventListener("selectionchange", later);
+    const guard = selectionGuard(pages);
+    pages.addEventListener("pointerdown", e => guard.down(e));
+    document.addEventListener("pointerup", () => guard.up());
+    window.addEventListener("blur", () => guard.up());
+    document.addEventListener("selectionchange", () => {
+      guard.change(document.getSelection());
+      // A selection that ends keeps no page; ones it left behind can go.
+      later();
+    });
     let resize = 0;
     window.addEventListener("resize", () => {
       cancelAnimationFrame(resize);

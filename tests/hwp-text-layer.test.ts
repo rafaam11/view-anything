@@ -9,7 +9,7 @@ vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
   measureText: (text: string) => ({ width: [...text].length * 10 }),
 } as unknown as CanvasRenderingContext2D);
 import type { TextRun } from "../src/office/hwp/protocol";
-import { copiedText, fontFamily, segments, textLayer } from "../src/office/hwp/text-layer";
+import { copiedText, fontFamily, segments, selectionGuard, textLayer } from "../src/office/hwp/text-layer";
 
 /** A run at (10, 20) whose characters are `step` px apart unless `charX` says otherwise. */
 const run = (text: string, sep: TextRun["sep"] = "", charX?: number[], step = 10): TextRun => {
@@ -32,6 +32,8 @@ test("a run becomes a span per word and per stretch of spaces, placed and stretc
   // happy-dom drops the quotes when it reads the style back.
   expect(spans[0].style.fontFamily).toMatch(/^"?돋움"?, sans-serif$/);
   expect(fonts).toContain('12px "돋움", sans-serif');
+  // The end marker comes after the spans.
+  expect(layer.lastElementChild!.className).toBe("hwp-text-end");
 });
 
 test("text stays text, characters outside the BMP count once, and bad boundaries keep the run whole", () => {
@@ -82,5 +84,61 @@ test("copy joins the selected parts of runs with their separators, and pages wit
   const away = document.createRange(); away.selectNodeContents(outside);
   selection.addRange(away);
   expect(copiedText(selection, pages)).toBeNull();
+  selection.removeAllRanges();
+});
+
+test("while a drag selects, the end marker follows the end being moved, and only on the layers it reaches", () => {
+  const pages = document.createElement("div");
+  const first = textLayer([run("첫 칸"), run("둘째 칸", "\t")], 0), second = textLayer([run("가로 쪽")], 1);
+  pages.append(first, second);
+  document.body.replaceChildren(pages);
+  const spans = spansOf(first), end = first.querySelector(".hwp-text-end")!;
+  const guard = selectionGuard(pages);
+  const selection = document.getSelection()!;
+  const select = (from: Node, at: number, to: Node, upTo: number) => {
+    selection.removeAllRanges();
+    const range = document.createRange(); range.setStart(from, at); range.setEnd(to, upTo);
+    selection.addRange(range);
+    guard.change(selection);
+  };
+
+  // Not dragging (a keyboard selection): nothing moves.
+  select(spans[0].firstChild!, 0, spans[3].firstChild!, 1);
+  expect(first.lastElementChild).toBe(end);
+  expect(first.classList.contains("selecting")).toBe(false);
+
+  guard.down({ button: 2, target: spans[0] } as unknown as PointerEvent);
+  expect(first.classList.contains("selecting")).toBe(false);
+  guard.down({ button: 0, target: spans[0] } as unknown as PointerEvent);
+  expect(first.classList.contains("selecting")).toBe(true);
+
+  // The end in 둘째: the marker goes right after it.
+  select(spans[0].firstChild!, 0, spans[3].firstChild!, 1);
+  expect(end.previousElementSibling).toBe(spans[3]);
+  // The end before 칸's first character: the marker goes before that span.
+  select(spans[0].firstChild!, 0, spans[5].firstChild!, 0);
+  expect(end.nextElementSibling).toBe(spans[5]);
+  // The end stays, the start moves (dragging back past it): the marker goes before the start.
+  select(spans[2].firstChild!, 0, spans[5].firstChild!, 0);
+  expect(end.nextElementSibling).toBe(spans[2]);
+  expect(second.classList.contains("selecting")).toBe(false);
+
+  // Into the second page: it is marked as well; leaving it unmarks it and puts its marker back.
+  const other = spansOf(second), otherEnd = second.querySelector(".hwp-text-end")!;
+  select(spans[0].firstChild!, 0, other[0].firstChild!, 1);
+  expect(second.classList.contains("selecting")).toBe(true);
+  expect(otherEnd.previousElementSibling).toBe(other[0]);
+  select(spans[0].firstChild!, 0, spans[1].firstChild!, 1);
+  expect(second.classList.contains("selecting")).toBe(false);
+  expect(second.lastElementChild).toBe(otherEnd);
+
+  // Copy ignores the marker wherever it is.
+  expect(copiedText(selection, pages)).toBe("첫 ");
+
+  guard.up();
+  expect(first.classList.contains("selecting")).toBe(false);
+  expect(first.lastElementChild).toBe(end);
+  select(spans[0].firstChild!, 0, spans[3].firstChild!, 1);
+  expect(first.lastElementChild).toBe(end);
   selection.removeAllRanges();
 });

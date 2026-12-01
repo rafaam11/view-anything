@@ -68,6 +68,8 @@ export function textLayer(runs: readonly TextRun[], page: number): HTMLElement {
       layer.append(span);
     });
   }
+  const end = document.createElement("div"); end.className = "hwp-text-end";
+  layer.append(end);
   return layer;
 }
 
@@ -95,4 +97,55 @@ export function copiedText(selection: Selection | null, pages: Element): string 
     page = run.page;
   }
   return page >= 0 ? out : null;
+}
+
+/**
+ * Keeps a drag over the empty parts of a page from selecting everything to the end of the page,
+ * as PDF.js does with its endOfContent. Between the spans the pointer is over the layer itself,
+ * which the browser reads as the layer's end. While a drag selects, each layer the selection
+ * reaches is marked `selecting`, and its end marker (CSS: under the spans, over the whole layer)
+ * moves next to the span where the selection is changing: over empty space, the selection then
+ * reaches no further than that span.
+ */
+export function selectionGuard(pages: Element) {
+  let dragging = false;
+  let previous: Range | null = null;
+  const reset = (layer: Element) => {
+    layer.classList.remove("selecting");
+    const end = layer.querySelector(":scope > .hwp-text-end");
+    if (end && end !== layer.lastElementChild) layer.append(end);
+  };
+  return {
+    down(e: PointerEvent) {
+      if (e.button !== 0) return;
+      dragging = true; previous = null;
+      (e.target as Element | null)?.closest?.(".hwp-text")?.classList.add("selecting");
+    },
+    up() {
+      dragging = false; previous = null;
+      for (const layer of pages.querySelectorAll(".hwp-text")) reset(layer);
+    },
+    change(selection: Selection | null) {
+      if (!dragging || !selection?.rangeCount) return;
+      const range = selection.getRangeAt(0);
+      for (const layer of pages.querySelectorAll(".hwp-text")) {
+        if (range.intersectsNode(layer)) layer.classList.add("selecting");
+        else reset(layer);
+      }
+      // The start is changing when the end stayed where it was (the drag went back past its start).
+      let start = false;
+      try {
+        start = previous !== null && (range.compareBoundaryPoints(Range.END_TO_END, previous) === 0
+          || range.compareBoundaryPoints(Range.START_TO_END, previous) === 0);
+      } catch { /* the previous range was on a page since dropped */ }
+      previous = range.cloneRange();
+      const node = start ? range.startContainer : range.endContainer;
+      const span = node.nodeType === Node.TEXT_NODE ? node.parentElement : node as Element;
+      const layer = span?.parentElement;
+      if (span?.localName !== "span" || !layer?.classList.contains("hwp-text")) return;
+      const end = layer.querySelector(":scope > .hwp-text-end");
+      // An end before the span's first character is as good as the span before it.
+      if (end) layer.insertBefore(end, start || range.endOffset === 0 ? span : span.nextSibling);
+    },
+  };
 }

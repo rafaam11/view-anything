@@ -79,8 +79,11 @@
 .hwp-page { flex: none; position: relative; overflow: hidden; isolation: isolate; background: white; box-shadow: 0 1px 6px rgba(0, 0, 0, 0.3); }
 .hwp-page > svg { position: absolute; inset: 0; width: 100%; height: 100%; mix-blend-mode: multiply; pointer-events: none; user-select: none; }
 .hwp-page > svg a[href] { pointer-events: auto; cursor: pointer; }
-.hwp-text { position: absolute; inset: 0; line-height: 1; font-family: sans-serif; }
-.hwp-text > span { position: absolute; white-space: pre; color: transparent; cursor: text; transform-origin: 0 0; }
+.hwp-text { position: absolute; inset: 0; z-index: 0; line-height: 1; font-family: sans-serif; }
+.hwp-text > span { position: absolute; z-index: 1; white-space: pre; color: transparent; cursor: text; transform-origin: 0 0; }
+/* See selectionGuard in text-layer.ts: while a drag selects, it lies under the spans over the whole page. */
+.hwp-text-end { position: absolute; inset: 100% 0 0; z-index: 0; cursor: default; user-select: none; }
+.hwp-text.selecting .hwp-text-end { top: 0; }
 .hwp-text ::selection { background: #4278e966; color: transparent; }
 .hwp-page-error { position: absolute; inset: 0; margin: 0; display: flex; align-items: center; justify-content: center; font: var(--font-size-ui) var(--font-ui); color: #555; }
 

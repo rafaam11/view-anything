@@ -229,6 +229,20 @@ test("copy takes the text layer's runs with their separators", async () => {
   expect(data.getData("text/plain")).toBe("칸\t둘째 칸\n셋째");
 });
 
+test("a drag that starts on a page marks its text layer until the button comes up", async () => {
+  const { page, w } = await open();
+  w.send({ type: "page", page: 0, svg: svg(), text: [run("첫 칸")] });
+  const layer = page(0).querySelector(".hwp-text")!;
+  expect(layer.lastElementChild!.className).toBe("hwp-text-end");
+  layer.querySelector("span")!.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0 }));
+  expect(layer.classList.contains("selecting")).toBe(true);
+  document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0 }));
+  expect(layer.classList.contains("selecting")).toBe(false);
+  layer.querySelector("span")!.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0 }));
+  window.dispatchEvent(new Event("blur"));
+  expect(layer.classList.contains("selecting")).toBe(false);
+});
+
 test("only web and mail links open, outside the app", async () => {
   const { page, w } = await open();
   w.send({ type: "page", page: 0, svg: svg(
