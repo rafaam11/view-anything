@@ -6,13 +6,14 @@ import { platform } from "../../platform";
 import type { Viewer } from "../../registry";
 import { documentBar } from "../../ui/chrome";
 import { errorMessage } from "../../ui/strings";
+import { toast } from "../../ui/toast";
 import { followLink } from "../links";
 import { officeStatusBar, type ZoomAnchor } from "../zoom";
 import { checkHwpBytes } from "./guard";
 import type { FailureCode, FromWorker, PageSize, TextRun, ToWorker } from "./protocol";
 import { sanitizePageSvg } from "./sanitize";
 import { layoutPages, PADDING, pageAt, pagesIn, plan } from "./schedule";
-import { copiedText, selectionGuard, textLayer } from "./text-layer";
+import { copiedText, selectionGuard, textLayer, wholeDocument } from "./text-layer";
 
 const MAX_BYTES = 100 * 1024 * 1024;
 
@@ -31,6 +32,9 @@ export function failureMessage(code: FailureCode, detail: string): string {
 
 export const PAGE_FAILED = "이 페이지를 표시하지 못했습니다.";
 export const ENGINE_STOPPED = "문서 엔진이 멈춰 남은 페이지를 표시할 수 없습니다. 파일을 다시 열어 주세요.";
+export const COPY_STOPPED = "문서 엔진이 멈춰 문서 전체를 복사할 수 없습니다. 파일을 다시 열어 주세요.";
+export const COPY_EMPTY = "문서에 복사할 텍스트가 없습니다.";
+export const COPIED_ALL = "문서 전체 텍스트를 복사했습니다";
 
 /** Starts the worker and opens the document in it; the worker is terminated when that fails. */
 async function openInWorker(bytes: ArrayBuffer): Promise<{ worker: Worker; sizes: PageSize[] }> {
@@ -96,6 +100,9 @@ const viewer: Viewer = {
     let pending: number | null = null;
     let target = new Set<number>();
     let stopped = false;
+    /** A copy of the whole document waiting for the worker's text. */
+    let copying = false;
+    const report = (message: string) => { void platform.alert(message).catch(() => {}); };
 
     const show = (page: number, svg: string, text: TextRun[]) => {
       const drawing = sanitizePageSvg(svg, page);
@@ -114,12 +121,16 @@ const viewer: Viewer = {
       stopped = true; pending = null;
       worker.terminate();
       banner.textContent = ENGINE_STOPPED; banner.hidden = false;
+      if (copying) { copying = false; report(COPY_STOPPED); }
     };
-    /** Live pages the selection reaches: dropping one would take the selection with it. */
+    /**
+     * Live pages the selection reaches: dropping one would take the selection with it. The whole
+     * document keeps none: its ends are on the pages' container and its copy asks the engine.
+     */
     const selected = () => {
       const kept = new Set<number>();
       const selection = document.getSelection();
-      if (!selection?.rangeCount || selection.isCollapsed) return kept;
+      if (!selection?.rangeCount || selection.isCollapsed || wholeDocument(selection, pages)) return kept;
       const range = selection.getRangeAt(0);
       for (const page of live) if (range.intersectsNode(pageEls[page])) kept.add(page);
       return kept;
@@ -171,6 +182,12 @@ const viewer: Viewer = {
         // A page scrolled out of reach while it rendered is not put in.
         if (target.has(m.page) && !live.has(m.page)) show(m.page, m.svg, m.text);
         update();
+      } else if (m.type === "text" || m.type === "text-failed") {
+        if (!copying) return;
+        copying = false;
+        if (m.type === "text-failed") report(`문서 텍스트를 복사하지 못했습니다: ${m.detail}`);
+        else if (!m.text) report(COPY_EMPTY);
+        else void platform.copyText(m.text).then(() => toast(COPIED_ALL), e => report(errorMessage(e)));
       } else if (m.type === "failed" && m.page !== undefined) {
         if (m.page !== pending) return;
         pending = null;
@@ -184,11 +201,27 @@ const viewer: Viewer = {
     window.addEventListener("unload", () => worker.terminate(), { once: true });
 
     scroll.addEventListener("click", e => followLink(e, pages));
+    /** Only a few pages are in the DOM, so the whole document's text comes from the engine. */
+    const copyAll = () => {
+      if (stopped) { report(COPY_STOPPED); return; }
+      if (copying) return;
+      copying = true;
+      worker.postMessage({ type: "text" } satisfies ToWorker);
+    };
     document.addEventListener("copy", e => {
-      const text = copiedText(document.getSelection(), pages);
+      const selection = document.getSelection();
+      if (wholeDocument(selection, pages)) { e.preventDefault(); copyAll(); return; }
+      const text = copiedText(selection, pages);
       if (text === null || !e.clipboardData) return;
       e.clipboardData.setData("text/plain", text);
       e.preventDefault();
+    });
+    // Ctrl+A selects the document, not the menus and status bar around it. A text box keeps its own.
+    window.addEventListener("keydown", e => {
+      if (!e.ctrlKey || e.shiftKey || e.altKey || e.key.toLowerCase() !== "a" || document.querySelector("dialog[open]")) return;
+      if ((e.target as Element | null)?.closest?.("input:not([type=range]), textarea, [contenteditable=true]")) return;
+      e.preventDefault();
+      document.getSelection()?.selectAllChildren(pages);
     });
     let frame = 0;
     const later = () => { cancelAnimationFrame(frame); frame = requestAnimationFrame(update); };

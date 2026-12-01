@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import JSZip from "jszip";
 import { beforeAll, expect, test } from "vitest";
 import { classifyError, EngineFailure, openDocument, startEngine, textRuns, type HwpPages } from "../src/office/hwp/engine";
+import { documentText } from "../src/office/hwp/text-layer";
 
 const FIX = join(__dirname, "fixtures", "hwp");
 const fixture = (name: string) => new Uint8Array(readFileSync(join(FIX, name)));
@@ -68,6 +69,16 @@ test("pages render as SVG the size of their placeholder, with the link and selec
     }
     expect(doc.render(1).text.map(r => r.text)).toEqual(["가로 쪽"]);
     expect(() => doc.render(2)).toThrow();
+  } finally { doc.close(); }
+});
+
+test.each(["sample.hwpx", "sample.hwp"])("%s gives its whole text before any page is drawn, as its pages' runs join", name => {
+  const doc = openDocument(fixture(name));
+  try {
+    const text = doc.text();
+    expect(text).toContain("첫 칸\t둘째 칸\n셋째 칸\t넷째 칸");
+    expect(text.endsWith("\n가로 쪽")).toBe(true);
+    expect(text).toBe(documentText(doc.pages.map((_, i) => doc.render(i).text)));
   } finally { doc.close(); }
 });
 

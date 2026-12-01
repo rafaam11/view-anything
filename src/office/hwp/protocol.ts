@@ -33,11 +33,16 @@ export interface TextRun {
 /** Why the worker could not do what it was asked; the viewer turns the code into the message. */
 export type FailureCode = "engine" | "password" | "drm" | "corrupt" | "unsupported" | "read" | "render";
 
+/** `text` asks for the whole document's text, as copying every page would give it. */
 export type ToWorker =
   | { type: "open"; bytes: ArrayBuffer }
-  | { type: "render"; page: number };
+  | { type: "render"; page: number }
+  | { type: "text" };
 
+/** `text-failed` is the answer to `text` only: the engine still runs, unlike after `failed` without a page. */
 export type FromWorker =
   | { type: "opened"; format: HwpFormat; pages: PageSize[] }
   | { type: "page"; page: number; svg: string; text: TextRun[] }
+  | { type: "text"; text: string }
+  | { type: "text-failed"; detail: string }
   | { type: "failed"; code: FailureCode; detail: string; page?: number };

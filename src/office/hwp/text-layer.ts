@@ -100,6 +100,25 @@ export function copiedText(selection: Selection | null, pages: Element): string 
 }
 
 /**
+ * The text of every page, joined as `copiedText` joins a selection over all of them: a run's
+ * separator before it (none before a page's first), a line break between pages with text.
+ */
+export function documentText(pages: readonly (readonly TextRun[])[]): string {
+  return pages.filter(runs => runs.length).map(runs => runs.map((run, i) => (i ? run.sep : "") + run.text).join("")).join("\n");
+}
+
+/**
+ * Whether the selection is the whole of `pages`, as Ctrl+A makes it. Its ends are on `pages`
+ * itself, so putting pages in and taking them out (only their contents change) leaves it whole.
+ */
+export function wholeDocument(selection: Selection | null, pages: Node): boolean {
+  if (!selection?.rangeCount) return false;
+  const range = selection.getRangeAt(0);
+  return range.startContainer === pages && range.startOffset === 0
+    && range.endContainer === pages && range.endOffset === pages.childNodes.length;
+}
+
+/**
  * Keeps a drag over the empty parts of a page from selecting everything to the end of the page,
  * as PDF.js does with its endOfContent. Between the spans the pointer is over the layer itself,
  * which the browser reads as the layer's end. While a drag selects, each layer the selection

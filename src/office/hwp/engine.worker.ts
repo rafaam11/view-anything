@@ -41,6 +41,15 @@ async function handle(message: ToWorker): Promise<void> {
     }
     return;
   }
+  if (message.type === "text") {
+    try {
+      if (!doc) throw new Error("문서가 열려 있지 않습니다.");
+      post({ type: "text", text: doc.text() });
+    } catch (e) {
+      post({ type: "text-failed", detail: failureOf(e).detail });
+    }
+    return;
+  }
   const page = message.page;
   try {
     if (!doc) throw new Error("문서가 열려 있지 않습니다.");

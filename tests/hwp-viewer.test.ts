@@ -3,14 +3,17 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { FromWorker, PageSize, ToWorker } from "../src/office/hwp/protocol";
 import { layoutPages, PADDING } from "../src/office/hwp/schedule";
 
-const state = vi.hoisted(() => ({ bytes: new Uint8Array(), size: -1, opened: [] as string[] }));
+const state = vi.hoisted(() => ({
+  bytes: new Uint8Array(), size: -1, opened: [] as string[], alerts: [] as string[], copied: [] as string[], copyFails: false,
+}));
 vi.mock("../src/platform", () => ({ platform: {
   fileSize: async () => state.size >= 0 ? state.size : state.bytes.length,
   readFileRaw: async () => state.bytes.slice().buffer,
   openExternal: async (url: string) => { state.opened.push(url); },
-  alert: async () => {},
+  alert: async (message: string) => { state.alerts.push(message); },
+  copyText: async (text: string) => { if (state.copyFails) throw new Error("클립보드를 열 수 없습니다"); state.copied.push(text); },
 } }));
-import viewer, { ENGINE_STOPPED, failureMessage, PAGE_FAILED } from "../src/office/hwp/viewer";
+import viewer, { COPIED_ALL, COPY_EMPTY, COPY_STOPPED, ENGINE_STOPPED, failureMessage, PAGE_FAILED } from "../src/office/hwp/viewer";
 
 const A4: PageSize = { width: 793.7, height: 1122.5 };
 const CFB = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1];
@@ -80,7 +83,7 @@ async function open(pages: PageSize[] = Array(10).fill(A4)) {
 }
 
 beforeEach(() => {
-  state.size = -1; state.opened = [];
+  state.size = -1; state.opened = []; state.alerts = []; state.copied = []; state.copyFails = false;
   FakeWorker.all = []; FakeWorker.throws = false;
   box.width = 900; box.height = 600;
   document.body.replaceChildren();
@@ -241,6 +244,112 @@ test("a drag that starts on a page marks its text layer until the button comes u
   layer.querySelector("span")!.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0 }));
   window.dispatchEvent(new Event("blur"));
   expect(layer.classList.contains("selecting")).toBe(false);
+});
+
+/** Ctrl+A as the window gets it, from `target` (bubbling) or the window itself. */
+const selectAll = (target: EventTarget = window) => {
+  const event = new KeyboardEvent("keydown", { key: "a", ctrlKey: true, bubbles: true, cancelable: true });
+  target.dispatchEvent(event);
+  return event.defaultPrevented;
+};
+const copy = (target: EventTarget = document) => {
+  const data = new DataTransfer();
+  const event = new ClipboardEvent("copy", { clipboardData: data, bubbles: true, cancelable: true });
+  target.dispatchEvent(event);
+  return { prevented: event.defaultPrevented, data };
+};
+const toastText = () => { const t = document.querySelector<HTMLElement>(".va-toast"); return t && !t.hidden ? t.textContent : null; };
+
+test("Ctrl+A selects the pages only; a text box and an open dialog keep it", async () => {
+  const { root, page, w } = await open();
+  w.send({ type: "page", page: 0, svg: svg(), text: [run("첫 줄")] });
+  const pages = root.querySelector(".hwp-pages")!;
+  const selection = document.getSelection()!;
+  expect(selectAll()).toBe(true);
+  const range = selection.getRangeAt(0);
+  expect([range.startContainer, range.startOffset, range.endContainer, range.endOffset]).toEqual([pages, 0, pages, 10]);
+  expect(range.intersectsNode(root.querySelector(".office-statusbar")!)).toBe(false);
+  expect(range.intersectsNode(page(0).querySelector(".hwp-text > span")!)).toBe(true);
+  // From the zoom slider too: it takes no text.
+  selection.removeAllRanges();
+  expect(selectAll(root.querySelector(".office-zoom-slider")!)).toBe(true);
+  expect(selection.rangeCount).toBe(1);
+
+  selection.removeAllRanges();
+  const box = document.createElement("input"); document.body.append(box);
+  expect(selectAll(box)).toBe(false);
+  const dialog = document.createElement("dialog"); dialog.setAttribute("open", ""); document.body.append(dialog);
+  expect(selectAll()).toBe(false);
+  expect(selection.rangeCount).toBe(0);
+});
+
+test("the whole document keeps no page: scrolling it still holds six", async () => {
+  box.height = 200;
+  const small = Array(30).fill({ width: 300, height: 20 });
+  const { scrollTo, w } = await open(small);
+  const tops = layoutPages(small);
+  let answered = 0;
+  const settle = () => {
+    while (answered < w.renders.length) {
+      const p = w.renders[answered++];
+      w.send({ type: "page", page: p, svg: svg(), text: [run(`쪽 ${p}`)] });
+    }
+  };
+  settle();
+  const live = () => document.querySelectorAll(".hwp-page > svg").length;
+  selectAll();
+  for (const p of [5, 10, 15, 20, 25, 29]) { await scrollTo(tops[p]); settle(); }
+  expect(live()).toBeLessThanOrEqual(6);
+  expect(w.renders.length).toBeGreaterThan(20);
+});
+
+test("copying the whole document asks the engine for every page's text and puts it on the clipboard", async () => {
+  const { page, w } = await open();
+  w.send({ type: "page", page: 0, svg: svg(), text: [run("첫 줄")] });
+  expect(w.renders).toEqual([0, 1]); // page 1 is being drawn
+  selectAll();
+  const first = copy(page(0));
+  expect(first.prevented).toBe(true);
+  expect(first.data.getData("text/plain")).toBe("");
+  copy(); // asked once while it is waiting
+  expect(w.sent.filter(m => m.type === "text")).toHaveLength(1);
+  // Page 1 comes in meanwhile and is put in as ever.
+  w.send({ type: "page", page: 1, svg: svg(), text: [run("둘째 줄")] });
+  expect(page(1).querySelector("svg")).not.toBeNull();
+  w.send({ type: "text", text: "첫 줄\n둘째 줄\n…" });
+  await vi.waitFor(() => expect(state.copied).toEqual(["첫 줄\n둘째 줄\n…"]));
+  await vi.waitFor(() => expect(toastText()).toBe(COPIED_ALL));
+  // A late or second answer copies nothing more.
+  w.send({ type: "text", text: "다시" });
+  await Promise.resolve();
+  expect(state.copied).toHaveLength(1);
+  // A selection inside the pages copies itself, as before.
+  const range = document.createRange(); range.selectNodeContents(page(1).querySelector(".hwp-text > span")!);
+  document.getSelection()!.removeAllRanges(); document.getSelection()!.addRange(range);
+  expect(copy().data.getData("text/plain")).toBe("둘째 줄");
+  expect(w.sent.filter(m => m.type === "text")).toHaveLength(1);
+  expect(state.alerts).toEqual([]);
+});
+
+test("a copy of the whole document that cannot be made says why", async () => {
+  const { w } = await open();
+  const ask = () => { selectAll(); copy(); };
+  ask();
+  w.send({ type: "text-failed", detail: "page 3: panic" });
+  ask();
+  w.send({ type: "text", text: "" });
+  state.copyFails = true;
+  ask();
+  w.send({ type: "text", text: "글" });
+  await vi.waitFor(() => expect(state.alerts).toHaveLength(3));
+  expect(state.alerts).toEqual(["문서 텍스트를 복사하지 못했습니다: page 3: panic", COPY_EMPTY, "클립보드를 열 수 없습니다"]);
+  expect(state.copied).toEqual([]);
+  // The engine stops while a copy waits, and a copy after that.
+  ask();
+  w.send({ type: "failed", code: "engine", detail: "gone" });
+  ask();
+  await vi.waitFor(() => expect(state.alerts.slice(3)).toEqual([COPY_STOPPED, COPY_STOPPED]));
+  expect(w.sent.filter(m => m.type === "text")).toHaveLength(4);
 });
 
 test("only web and mail links open, outside the app", async () => {

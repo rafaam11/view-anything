@@ -9,7 +9,9 @@ vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
   measureText: (text: string) => ({ width: [...text].length * 10 }),
 } as unknown as CanvasRenderingContext2D);
 import type { TextRun } from "../src/office/hwp/protocol";
-import { copiedText, fontFamily, segments, selectionGuard, textLayer } from "../src/office/hwp/text-layer";
+import {
+  copiedText, documentText, fontFamily, segments, selectionGuard, textLayer, wholeDocument,
+} from "../src/office/hwp/text-layer";
 
 /** A run at (10, 20) whose characters are `step` px apart unless `charX` says otherwise. */
 const run = (text: string, sep: TextRun["sep"] = "", charX?: number[], step = 10): TextRun => {
@@ -84,6 +86,41 @@ test("copy joins the selected parts of runs with their separators, and pages wit
   const away = document.createRange(); away.selectNodeContents(outside);
   selection.addRange(away);
   expect(copiedText(selection, pages)).toBeNull();
+  selection.removeAllRanges();
+});
+
+test("the document's text is what copying every page would give, and selecting all of the pages is the whole document", () => {
+  const document_ = [
+    [run("첫 칸"), run("둘째 칸", "\t"), run("셋째 칸", "\n")],
+    [], // a page with no text adds nothing, not an empty line
+    [run("가로 쪽"), run("이어서", "")],
+    [run("끝", "\n")], // a page's first run has no separator before it, whatever it says
+  ];
+  expect(documentText(document_)).toBe("첫 칸\t둘째 칸\n셋째 칸\n가로 쪽이어서\n끝");
+  expect(documentText([])).toBe("");
+  expect(documentText([[], []])).toBe("");
+
+  const pages = document.createElement("div");
+  pages.append(...document_.map((runs, i) => textLayer(runs, i)));
+  document.body.replaceChildren(pages);
+  const selection = document.getSelection()!;
+  expect(wholeDocument(selection, pages)).toBe(false);
+  selection.selectAllChildren(pages);
+  expect(wholeDocument(selection, pages)).toBe(true);
+  expect(copiedText(selection, pages)).toBe(documentText(document_));
+  // Pages emptied and filled again (their elements stay): still the whole document.
+  pages.children[0].replaceChildren();
+  pages.children[1].replaceChildren(textLayer([run("새로")], 1));
+  expect(wholeDocument(selection, pages)).toBe(true);
+
+  // Part of it is not, nor is a selection somewhere else.
+  const range = document.createRange();
+  range.setStart(pages, 0); range.setEnd(pages, pages.childNodes.length - 1);
+  selection.removeAllRanges(); selection.addRange(range);
+  expect(wholeDocument(selection, pages)).toBe(false);
+  selection.selectAllChildren(document.body);
+  expect(wholeDocument(selection, pages)).toBe(false);
+  expect(wholeDocument(null, pages)).toBe(false);
   selection.removeAllRanges();
 });
 

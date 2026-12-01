@@ -3,6 +3,7 @@
 // tests run the real engine on the fixtures.
 import init, { HwpDocument } from "@rhwp/core";
 import type { FailureCode, HwpFormat, PageSize, TextRun } from "./protocol";
+import { documentText } from "./text-layer";
 
 /** A failure with the code the viewer words; `message` is the engine's own text. */
 export class EngineFailure extends Error {
@@ -49,6 +50,8 @@ export interface HwpPages {
   format: HwpFormat;
   pages: PageSize[];
   render(page: number): { svg: string; text: TextRun[] };
+  /** Every page's text, joined as copying them all would; throws rather than leave a page out. */
+  text(): string;
   close(): void;
 }
 
@@ -66,6 +69,7 @@ export function openDocument(bytes: Uint8Array): HwpPages {
     const count = doc.pageCount();
     if (!count) throw new EngineFailure("read", "페이지가 없습니다.");
     const pages = Array.from({ length: count }, (_, i) => pageSize(doc.getPageInfo(i)));
+    const pageRuns = (page: number) => textRuns(JSON.parse(doc.getPageTextLayout(page)).runs ?? []);
     return {
       format: doc.getSourceFormat() === "hwpx" ? "hwpx" : "hwp",
       pages,
@@ -73,9 +77,10 @@ export function openDocument(bytes: Uint8Array): HwpPages {
         const svg = doc.renderPageSvgWithProfile(page, PROFILE);
         let text: TextRun[] = [];
         // Without the text layer the page still shows; it just cannot be selected.
-        try { text = textRuns(JSON.parse(doc.getPageTextLayout(page)).runs ?? []); } catch { /* no selectable text */ }
+        try { text = pageRuns(page); } catch { /* no selectable text */ }
         return { svg, text };
       },
+      text: () => documentText(pages.map((_, i) => pageRuns(i))),
       close: () => doc.free(),
     };
   } catch (e) {
