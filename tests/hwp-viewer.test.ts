@@ -64,7 +64,8 @@ vi.stubGlobal("Worker", FakeWorker);
 
 const frame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
 const svg = (body = "") => `<svg xmlns="http://www.w3.org/2000/svg" width="793.3" height="1122" viewBox="0 0 793.3 1122">${body}</svg>`;
-const run = (text: string, y = 100) => ({ text, x: 50, y, w: 40, size: 12, sep: "" as const });
+/** A run with no character boundaries: one span each. */
+const run = (text: string, y = 100) => ({ text, x: 50, y, w: 40, size: 12, charX: [0, 40], font: "", sep: "" as const });
 
 async function open(pages: PageSize[] = Array(10).fill(A4)) {
   state.bytes = new Uint8Array(64); state.bytes.set(CFB);

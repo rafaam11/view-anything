@@ -1,37 +1,79 @@
 // @vitest-environment happy-dom
 import { expect, test, vi } from "vitest";
 
-// happy-dom has no 2D canvas; this one measures every run as 50px wide. Set before the first
-// textLayer call, which keeps the context it gets.
-vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ font: "", measureText: () => ({ width: 50 }) } as unknown as CanvasRenderingContext2D);
+// happy-dom has no 2D canvas; this one measures 10px per character and records the fonts set.
+// Set before the first textLayer call, which keeps the context it gets.
+const fonts: string[] = [];
+vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+  set font(value: string) { fonts.push(value); },
+  measureText: (text: string) => ({ width: [...text].length * 10 }),
+} as unknown as CanvasRenderingContext2D);
 import type { TextRun } from "../src/office/hwp/protocol";
-import { copiedText, textLayer } from "../src/office/hwp/text-layer";
+import { copiedText, fontFamily, segments, textLayer } from "../src/office/hwp/text-layer";
 
-const run = (text: string, sep: TextRun["sep"] = "", w = 40): TextRun => ({ text, x: 10, y: 20, w, size: 12, sep });
+/** A run at (10, 20) whose characters are `step` px apart unless `charX` says otherwise. */
+const run = (text: string, sep: TextRun["sep"] = "", charX?: number[], step = 10): TextRun => {
+  const xs = charX ?? Array.from({ length: [...text].length + 1 }, (_, i) => i * step);
+  return { text, x: 10, y: 20, w: xs[xs.length - 1], size: 12, charX: xs, font: "돋움", sep };
+};
+const spansOf = (layer: Element) => [...layer.querySelectorAll<HTMLElement>(":scope > span")];
 
-test("runs become transparent spans placed and stretched to the engine's width, as text only", () => {
-  const layer = textLayer([run("<b>굵게</b>"), run("빈 폭", "", 0)], 0);
+test("a run becomes a span per word and per stretch of spaces, placed and stretched by the engine's boundaries", () => {
+  // 가 나 at 12px each, two spaces of 6px, then 다 14px wide.
+  const layer = textLayer([run("가나  다", "", [0, 12, 24, 30, 36, 50])], 0);
   expect(layer.className).toBe("hwp-text");
-  const [first, second] = layer.querySelectorAll("span");
-  expect(first.textContent).toBe("<b>굵게</b>");
-  expect(first.querySelector("b")).toBeNull();
-  expect([first.style.left, first.style.top, first.style.fontSize]).toEqual(["10px", "20px", "12px"]);
-  expect(first.style.transform).toBe("scaleX(0.8)");
-  expect(second.style.transform).toBe(""); // no width to match
+  const spans = spansOf(layer);
+  expect(spans.map(s => s.textContent)).toEqual(["가나", "  ", "다"]);
+  expect(spans.map(s => s.style.left)).toEqual(["10px", "34px", "46px"]);
+  expect(spans.map(s => s.style.top)).toEqual(["20px", "20px", "20px"]);
+  expect(spans.map(s => s.style.fontSize)).toEqual(["12px", "12px", "12px"]);
+  // Measured 20, 20 and 10px wide, to be 24, 12 and 14.
+  expect(spans.map(s => s.style.transform)).toEqual(["scaleX(1.2)", "scaleX(0.6)", "scaleX(1.4)"]);
+  // happy-dom drops the quotes when it reads the style back.
+  expect(spans[0].style.fontFamily).toMatch(/^"?돋움"?, sans-serif$/);
+  expect(fonts).toContain('12px "돋움", sans-serif');
+});
+
+test("text stays text, characters outside the BMP count once, and bad boundaries keep the run whole", () => {
+  const [tag] = spansOf(textLayer([run("<b>굵게</b>")], 0));
+  expect(tag.textContent).toBe("<b>굵게</b>");
+  expect(tag.querySelector("b")).toBeNull();
+
+  // 😀 is two UTF-16 units but one boundary step.
+  expect(segments(run("😀a b", "", [0, 16, 24, 28, 36]))).toEqual([
+    { text: "😀a", left: 0, width: 24 }, { text: " ", left: 24, width: 4 }, { text: "b", left: 28, width: 8 },
+  ]);
+  // Boundaries that do not fit the text: one span over the run's width, as before.
+  const whole = { ...run("가 나"), charX: [0, 40], w: 40 };
+  expect(segments(whole)).toEqual([{ text: "가 나", left: 0, width: 40 }]);
+  const [span] = spansOf(textLayer([whole], 0));
+  expect([span.style.left, span.style.transform]).toEqual(["10px", `scaleX(${40 / 30})`]);
+  // No width to match: the span keeps its natural width.
+  const [flat] = spansOf(textLayer([{ ...run("빈"), charX: [0, 0], w: 0 }], 0));
+  expect(flat.style.transform).toBe("");
+});
+
+test("font names cannot end the CSS string; no name falls back to sans-serif", () => {
+  expect(fontFamily("함초롬바탕")).toBe('"함초롬바탕", sans-serif');
+  expect(fontFamily('a"b\\c\nd')).toBe('"abcd", sans-serif');
+  expect(fontFamily("  ")).toBe("sans-serif");
+  expect(fontFamily("")).toBe("sans-serif");
 });
 
 test("copy joins the selected parts of runs with their separators, and pages with a line break", () => {
   const pages = document.createElement("div");
   pages.append(textLayer([run("첫 칸"), run("둘째 칸", "\t"), run("셋째 칸", "\n")], 0), textLayer([run("가로 쪽")], 1));
   document.body.replaceChildren(pages);
-  const spans = pages.querySelectorAll("span");
+  const spans = pages.querySelectorAll(".hwp-text > span");
+  // 첫 / ␠ / 칸 / 둘째 / ␠ / 칸 / 셋째 / ␠ / 칸 | 가로 / ␠ / 쪽
+  expect(spans).toHaveLength(12);
   const selection = document.getSelection()!;
   expect(copiedText(null, pages)).toBeNull();
   selection.removeAllRanges();
   expect(copiedText(selection, pages)).toBeNull();
 
   const range = document.createRange();
-  range.setStart(spans[0].firstChild!, 2); range.setEnd(spans[3].firstChild!, 2);
+  range.setStart(spans[2].firstChild!, 0); range.setEnd(spans[9].firstChild!, 2);
   selection.addRange(range);
   expect(copiedText(selection, pages)).toBe("칸\t둘째 칸\n셋째 칸\n가로");
 

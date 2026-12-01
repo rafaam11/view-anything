@@ -19,6 +19,13 @@ export interface TextRun {
   y: number;
   w: number;
   size: number;
+  /**
+   * Where each character starts, from the run's left edge, and where the last one ends: one more
+   * than the run has Unicode scalars, or `[0, w]` when the engine gave no usable boundaries.
+   */
+  charX: number[];
+  /** The run's font family as the document names it, empty when unknown. */
+  font: string;
   /** What goes before this run when copied: nothing within a paragraph, a tab between cells on one line, else a line break. */
   sep: "" | "\t" | "\n";
 }

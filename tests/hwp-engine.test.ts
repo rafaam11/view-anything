@@ -58,6 +58,14 @@ test("pages render as SVG the size of their placeholder, with the link and selec
     expect(first.svg).toMatch(/<image [^>]*href="data:image\/(png|jpeg);base64,/);
     expect(first.text.map(r => r.sep + r.text).join("")).toBe("needle desktop test 링크 문장\n첫 칸\t둘째 칸\n셋째 칸\t넷째 칸");
     expect(first.text[0]).toMatchObject({ x: expect.closeTo(113.4, 1), y: expect.closeTo(132.3, 1), size: expect.closeTo(13.3, 1) });
+    // Every run has a boundary per character plus the end, rising from 0 to its width, and a font.
+    for (const r of first.text) {
+      expect(r.charX, r.text).toHaveLength([...r.text].length + 1);
+      expect(r.charX[0], r.text).toBeCloseTo(0, 5);
+      expect(r.charX.every((x, i) => i === 0 || x >= r.charX[i - 1]), r.text).toBe(true);
+      expect(r.charX.at(-1)!, r.text).toBeCloseTo(r.w, 0);
+      expect(r.font, r.text).not.toBe("");
+    }
     expect(doc.render(1).text.map(r => r.text)).toEqual(["가로 쪽"]);
     expect(() => doc.render(2)).toThrow();
   } finally { doc.close(); }
@@ -107,4 +115,18 @@ test("text runs keep paragraphs whole, tab cells apart and skip empty runs", () 
     run("next section", 10, 10, { secIdx: 1 }),
   ]);
   expect(runs.map(r => r.sep + r.text).join("")).toBe("first line wraps onto the next\nA\tB\nC\nnext section");
+});
+
+test("text runs take the engine's boundaries and font only when they fit the text", () => {
+  const run = (text: string, extra: object) => ({ text, x: 0, y: 0, w: 30, h: 13, fontSize: 13, secIdx: 0, paraIdx: 0, ...extra });
+  const [fits, emoji, short, broken, missing] = textRuns([
+    run("가 나", { charX: [0, 10, 15, 30], fontFamily: "돋움" }),
+    run("😀a", { paraIdx: 1, charX: [0, 20, 30] }), // one boundary step for the surrogate pair
+    run("가 나", { paraIdx: 2, charX: [0, 10, 30], fontFamily: 7 }),
+    run("가 나", { paraIdx: 3, charX: [0, 10, Number.NaN, 30] }),
+    run("가 나", { paraIdx: 4 }),
+  ]);
+  expect([fits.charX, fits.font]).toEqual([[0, 10, 15, 30], "돋움"]);
+  expect(emoji.charX).toEqual([0, 20, 30]);
+  for (const r of [short, broken, missing]) expect([r.charX, r.font]).toEqual([[0, 30], ""]);
 });

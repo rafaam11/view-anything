@@ -99,6 +99,9 @@ export interface LayoutRun {
   y: number;
   w: number;
   h: number;
+  /** Character boundaries from the run's left edge, one more than `text` has Unicode scalars. */
+  charX?: unknown;
+  fontFamily?: unknown;
   fontSize?: number;
   secIdx?: number;
   paraIdx?: number;
@@ -121,8 +124,22 @@ export function textRuns(runs: LayoutRun[]): TextRun[] {
     let sep: TextRun["sep"] = "\n";
     if (!prev || paragraphOf(prev) === paragraphOf(r)) sep = "";
     else if (prev.cellPath && r.cellPath && Math.abs(prev.y - r.y) < Math.min(prev.h, r.h) / 2) sep = "\t";
-    out.push({ text: r.text, x: r.x, y: r.y, w: r.w, size: r.fontSize ?? r.h, sep });
+    out.push({
+      text: r.text, x: r.x, y: r.y, w: r.w, size: r.fontSize ?? r.h,
+      charX: boundaries(r.charX, [...r.text].length) ?? [0, r.w],
+      font: typeof r.fontFamily === "string" ? r.fontFamily : "",
+      sep,
+    });
     prev = r;
   }
   return out;
+}
+
+/**
+ * The model boundaries, never `displayCharX`: those index the text as drawn, which a selection
+ * cannot use. Null unless there is one per character plus the end, all finite.
+ */
+function boundaries(charX: unknown, chars: number): number[] | null {
+  if (!Array.isArray(charX) || charX.length !== chars + 1) return null;
+  return charX.every(Number.isFinite) ? charX as number[] : null;
 }

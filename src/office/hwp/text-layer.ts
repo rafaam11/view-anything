@@ -1,37 +1,72 @@
 // The selectable text over an HWP page. rhwp draws each glyph as its own <text> and leaves the
 // spaces out, so selecting the SVG would copy words run together. Instead the page gets a layer
-// of transparent spans, one per text run, stretched to the run's width (as PDF.js's text layer
-// does), and copy joins the selected runs with the separators the engine's layout implies.
+// of transparent spans stretched over the drawn text (as PDF.js's text layer does), and copy joins
+// the selected runs with the separators the engine's layout implies.
+//
+// One span per run, stretched as a whole, drifts from the glyphs where spacing is uneven (a run
+// with condensed letters, or spaces wider than the fallback font's), so each run is split into its
+// words and the spaces between them, each placed and stretched by the engine's own character
+// boundaries and measured in the run's own font.
 import type { TextRun } from "./protocol";
 
-/** The font the spans use; measured with the same one so the stretch lines them up. */
-const FONT = "sans-serif";
-
+/** What copy needs to know of a span: the separator before it and its page. */
 const runOf = new WeakMap<Element, { sep: TextRun["sep"]; page: number }>();
 
+/** The CSS font-family for a run: its own font, then what `.hwp-text` falls back to. */
+export function fontFamily(font: string): string {
+  // Quotes, backslashes and control characters could end the CSS string early.
+  const name = font.replace(/["\\\p{Cc}]/gu, "").trim();
+  return name ? `"${name}", sans-serif` : "sans-serif";
+}
+
 let context: CanvasRenderingContext2D | null | undefined;
-function measure(text: string, size: number): number {
+let contextFont = "";
+function measure(text: string, font: string): number {
   if (context === undefined) {
     try { context = document.createElement("canvas").getContext("2d"); } catch { context = null; }
   }
   if (!context) return 0;
-  context.font = `${size}px ${FONT}`;
+  // Parsing the font is the costly part of measuring, and a page uses only a few.
+  if (font !== contextFont) { context.font = font; contextFont = font; }
   return context.measureText(text).width;
+}
+
+/** A word or a stretch of spaces: its text, and where it starts and how wide it is in the run. */
+interface Segment { text: string; left: number; width: number }
+
+const SPACE = /\s/u;
+
+export function segments(run: TextRun): Segment[] {
+  const chars = [...run.text];
+  if (run.charX.length !== chars.length + 1) return [{ text: run.text, left: 0, width: run.w }];
+  const out: Segment[] = [];
+  let start = 0;
+  for (let i = 1; i <= chars.length; i++) {
+    if (i < chars.length && SPACE.test(chars[i]) === SPACE.test(chars[start])) continue;
+    out.push({ text: chars.slice(start, i).join(""), left: run.charX[start], width: run.charX[i] - run.charX[start] });
+    start = i;
+  }
+  return out;
 }
 
 export function textLayer(runs: readonly TextRun[], page: number): HTMLElement {
   const layer = document.createElement("div"); layer.className = "hwp-text";
   for (const run of runs) {
-    const span = document.createElement("span");
-    span.textContent = run.text;
-    span.style.left = `${run.x}px`;
-    span.style.top = `${run.y}px`;
-    span.style.fontSize = `${run.size}px`;
-    // Without a canvas (the run's own width unknown) the span keeps the font's natural width.
-    const natural = measure(run.text, run.size);
-    if (natural > 0 && run.w > 0) span.style.transform = `scaleX(${run.w / natural})`;
-    runOf.set(span, { sep: run.sep, page });
-    layer.append(span);
+    const family = fontFamily(run.font);
+    segments(run).forEach((segment, i) => {
+      const span = document.createElement("span");
+      span.textContent = segment.text;
+      span.style.left = `${run.x + segment.left}px`;
+      span.style.top = `${run.y}px`;
+      span.style.fontSize = `${run.size}px`;
+      span.style.fontFamily = family;
+      // Without a canvas (or a width) the span keeps the font's natural width.
+      const natural = measure(segment.text, `${run.size}px ${family}`);
+      if (natural > 0 && segment.width > 0) span.style.transform = `scaleX(${segment.width / natural})`;
+      // The run's separator goes before its first part; its parts join as they are.
+      runOf.set(span, { sep: i === 0 ? run.sep : "", page });
+      layer.append(span);
+    });
   }
   return layer;
 }
