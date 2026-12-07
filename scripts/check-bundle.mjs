@@ -171,7 +171,7 @@ export function checkAppMarker(names, read) {
   const problems = [];
   for (const n of names) {
     const code = read(n);
-    if (code !== null && code.includes(STUDIO_MARKER)) problems.push(`app chunk ${n} contains the studio-ext marker ${STUDIO_MARKER}`);
+    if (code?.includes(STUDIO_MARKER)) problems.push(`app chunk ${n} contains the studio-ext marker ${STUDIO_MARKER}`);
   }
   return problems;
 }

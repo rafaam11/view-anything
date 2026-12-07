@@ -3,7 +3,7 @@
 // session's first write over it, writes only over the bytes it read, and reads the file back. Every
 // step that reaches outside (studio, disk, dialogs) is injected, so the order is tested without them.
 import {
-  CONFLICT_RELOAD, errorMessage, HWP_BACKUP_FAILED, HWP_EXPORT_FAILED, HWP_LOSS_SAVE_AS, HWP_LOSS_UNREADABLE,
+  CONFLICT_EDIT_MODE, errorMessage, HWP_BACKUP_FAILED, HWP_EXPORT_FAILED, HWP_LOSS_SAVE_AS, HWP_LOSS_UNREADABLE,
   HWP_PAGES_DIFFER, HWP_REREAD_DIFFERS, HWP_SAVE_AS_TYPE, HWP_VERIFY_FAILED, SAVED,
 } from "../../../ui/strings";
 import type { ExportReport } from "../studio-ext/contract";
@@ -75,8 +75,8 @@ export function createSaver(state: SaveState, io: SaveIo, dirty: () => boolean):
     try {
       exported = await io.exportWithReport(format);
       pages = await io.studioPageCount();
-    } catch {
-      await io.alert(HWP_EXPORT_FAILED);
+    } catch (e) {
+      await io.alert(`${HWP_EXPORT_FAILED} ${errorMessage(e)}`);
       return null;
     }
     const report = parseLossReport(exported.contentLoss);
@@ -92,8 +92,8 @@ export function createSaver(state: SaveState, io: SaveIo, dirty: () => boolean):
     let pages: number;
     try {
       pages = await io.verifyPages(out.bytes);
-    } catch {
-      return HWP_VERIFY_FAILED;
+    } catch (e) {
+      return `${HWP_VERIFY_FAILED} ${errorMessage(e)}`;
     }
     return pages === out.pages ? null : HWP_PAGES_DIFFER(out.pages, pages);
   }
@@ -139,8 +139,8 @@ export function createSaver(state: SaveState, io: SaveIo, dirty: () => boolean):
     if (!state.backedUp) {
       try {
         await io.backup(state.path, state.name, state.base);
-      } catch {
-        await io.alert(HWP_BACKUP_FAILED);
+      } catch (e) {
+        await io.alert(`${HWP_BACKUP_FAILED} ${errorMessage(e)}`);
         return "failed";
       }
       state.backedUp = true;
@@ -154,7 +154,7 @@ export function createSaver(state: SaveState, io: SaveIo, dirty: () => boolean):
       return "failed";
     }
     if (!written) {
-      await io.notice(CONFLICT_RELOAD, "warning");
+      await io.notice(CONFLICT_EDIT_MODE, "warning");
       return "conflict";
     }
 

@@ -316,9 +316,10 @@ const viewer: Viewer = {
       entering = true;
       view?.dispose(); view = null;
       root.replaceChildren(bar); bar.hidden = true;
+      let mode: typeof import("./edit/edit-mode") | null = null;
       try {
-        const { enterEdit } = await import("./edit/edit-mode");
-        session = await enterEdit(root, {
+        mode = await import("./edit/edit-mode");
+        session = await mode.enterEdit(root, {
           ...current, format, recover, drafts,
           onExit: next => {
             session = null;
@@ -330,7 +331,8 @@ const viewer: Viewer = {
         // The draft is the session's now, or the session will make its own.
         found = null;
       } catch (e) {
-        report(`${HWP_EDIT_FAILED} ${errorMessage(e)}`);
+        // Once loaded, edit mode words the studio's errors in Korean (their English detail is logged).
+        report(`${HWP_EDIT_FAILED} ${mode ? mode.studioErrorMessage(e) : errorMessage(e)}`);
         await backToRead();
       } finally {
         entering = false;

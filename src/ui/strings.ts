@@ -14,13 +14,15 @@ export const DISCARD_RELOAD = "저장하지 않은 변경 내용을 버리고 �
 export const CONFLICT_RELOAD = "파일이 외부에서 바뀌었거나 삭제되어 저장하지 않았습니다. 편집 내용은 그대로 있습니다. 다른 이름으로 저장하거나 다시 읽으세요.";
 /** The same for Markdown, which reloads from read mode. */
 export const CONFLICT_READ_MODE = "파일이 외부에서 바뀌었거나 읽을 수 없어 저장하지 않았습니다. 편집 내용은 그대로 있습니다. 다른 이름으로 저장하거나 읽기 모드에서 다시 여세요.";
+/** The same in HWP edit mode, which has no 다시 읽기: 편집 끝내기 shows the file as it is on disk. */
+export const CONFLICT_EDIT_MODE = "파일이 외부에서 바뀌었거나 삭제되어 저장하지 않았습니다. 편집 내용은 그대로 있습니다. 다른 이름으로 저장하거나, 편집을 끝낸 뒤 다시 여세요.";
 
 /** The app's commands at the top of the HWP editor's file menu (studio-ext/host.ts). */
 export const HWP_OPEN = "열기…";
 export const HWP_SAVE = "저장";
 export const HWP_SAVE_AS = "다른 이름으로 저장…";
 export const HWP_PRINT = "인쇄…";
-export const HWP_OPEN_BACKUPS ="백업 폴더 열기";
+export const HWP_OPEN_BACKUPS = "백업 폴더 열기";
 export const HWP_FINISH = "편집 끝내기";
 /** The editor iframe's accessible name. */
 export const HWP_FRAME_TITLE = "한글 편집";
@@ -54,6 +56,12 @@ export const HWP_SAVE_AS_TITLE = "다른 이름으로 저장";
 export const HWP_FILE_TYPE = "한글 문서";
 /** A save that still needed the editor after it was closed. */
 export const HWP_EDIT_CLOSED = "편집 화면이 닫혔습니다.";
+/** Why the editor failed, by the studio error's reason or code; its English detail goes to the console only. */
+export const HWP_STUDIO_TIMEOUT = "편집기가 제시간에 응답하지 않았습니다.";
+export const HWP_STUDIO_LOAD = "편집기 화면을 불러오지 못했습니다.";
+export const HWP_STUDIO_REJECTED = "편집기가 연결을 거부했습니다.";
+export const HWP_STUDIO_NO_HOST = "편집기에 앱 연결 기능이 없습니다.";
+export const HWP_STUDIO_FAILED = "편집기가 요청을 처리하지 못했습니다.";
 /** Why the editor's save and finish commands wait. */
 export const HWP_SAVING = "저장하는 중입니다";
 /** A draft edit mode left unsaved: the read view's banner and the question before 편집. */

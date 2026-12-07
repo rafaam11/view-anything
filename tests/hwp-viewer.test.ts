@@ -28,13 +28,18 @@ const drafts = vi.hoisted(() => ({
   /** The label of the button the next question gets; null for Esc. */
   answer: null as string | null,
 }));
-vi.mock("../src/office/hwp/edit/recovery", async importOriginal => ({
-  ...await importOriginal<typeof import("../src/office/hwp/edit/recovery")>(),
-  idbDraftStore: () => ({
-    get: async (id: string) => drafts.rows[id] ?? null,
-    delete: async (id: string) => { drafts.deleted.push(id); delete drafts.rows[id]; },
-  }),
-}));
+vi.mock("../src/office/hwp/edit/recovery", async importOriginal => {
+  const real = await importOriginal<typeof import("../src/office/hwp/edit/recovery")>();
+  return {
+    ...real,
+    // Watched, so a test can wait for the viewer's draft lookup to finish.
+    findDraft: vi.fn(real.findDraft),
+    idbDraftStore: () => ({
+      get: async (id: string) => drafts.rows[id] ?? null,
+      delete: async (id: string) => { drafts.deleted.push(id); delete drafts.rows[id]; },
+    }),
+  };
+});
 vi.mock("../src/ui/dialog", async importOriginal => ({
   ...await importOriginal<typeof import("../src/ui/dialog")>(),
   showDialog: async (o: (typeof drafts.dialogs)[number]) => {
@@ -43,7 +48,7 @@ vi.mock("../src/ui/dialog", async importOriginal => ({
   },
 }));
 import { sha256Hex } from "../src/office/hwp/edit/hash";
-import { recordDraft } from "../src/office/hwp/edit/recovery";
+import { findDraft, recordDraft } from "../src/office/hwp/edit/recovery";
 import viewer, { COPIED_ALL, COPY_EMPTY, COPY_STOPPED, ENGINE_STOPPED, failureMessage, PAGE_FAILED, readView } from "../src/office/hwp/viewer";
 import { HWP_DRAFT_DISCARD, HWP_EDIT, HWP_EDIT_FAILED } from "../src/ui/strings";
 
@@ -567,8 +572,12 @@ test("a draft a window left behind is offered over the read view, and 버리기 
 test("a draft another window is still editing has no banner, and 편집 asks nothing", async () => {
   await leaveDraft();
   localStorage.setItem("va.hwp.beat.v1:d1", String(Date.now()));
+  const lookup = vi.mocked(findDraft);
+  lookup.mockClear();
   const { root } = await open();
-  await new Promise(r => setTimeout(r, 20));
+  // The viewer has looked for a draft and found none it may offer: the other window still beats.
+  await vi.waitFor(() => expect(lookup).toHaveBeenCalledTimes(1));
+  expect(await lookup.mock.results[0].value).toBeNull();
   expect(draftBannerIn(root)).toBeNull();
   editButton(root).click();
   await vi.waitFor(() => expect(state.alerts).toHaveLength(1));

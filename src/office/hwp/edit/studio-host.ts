@@ -2,7 +2,10 @@
 // request port, and the host object the studio extension leaves on the iframe's window. The protocol
 // is the vendored runtime's (vendor/rhwp/rhwp-studio/src/embed/runtime.ts and protocol.ts).
 import type { ThemeMode } from "../../../theme";
-import { HWP_FRAME_TITLE } from "../../../ui/strings";
+import {
+  errorMessage, HWP_EDIT_CLOSED, HWP_FRAME_TITLE, HWP_STUDIO_FAILED, HWP_STUDIO_LOAD, HWP_STUDIO_NO_HOST, HWP_STUDIO_REJECTED,
+  HWP_STUDIO_TIMEOUT,
+} from "../../../ui/strings";
 import type { VaHost, VaHostHandler, VaStudioWindow } from "../studio-ext/contract";
 
 const PROTOCOL_VERSION = 1;
@@ -70,7 +73,11 @@ export class StudioConnectError extends Error {
   }
 }
 
-/** An error response from the studio: its code (RPC_ERROR, UNSUPPORTED_CAPABILITY, …) and message. */
+/**
+ * An error response from the studio: its code (RPC_ERROR, UNSUPPORTED_CAPABILITY, …) and message.
+ * The client's own codes: TIMEOUT (no answer in time), CLOSED (the port is closed), SEND (the
+ * request could not be posted).
+ */
 export class RpcError extends Error {
   constructor(
     readonly code: string,
@@ -78,6 +85,33 @@ export class RpcError extends Error {
   ) {
     super(message);
   }
+}
+
+const CONNECT_MESSAGES: Record<StudioConnectReason, string> = {
+  timeout: HWP_STUDIO_TIMEOUT,
+  load: HWP_STUDIO_LOAD,
+  rejected: HWP_STUDIO_REJECTED,
+  "no-host": HWP_STUDIO_NO_HOST,
+};
+
+/**
+ * What an alert says for an error: a studio error in Korean by its reason or code, with its English
+ * detail logged to the console only; any other error as its message.
+ */
+export function studioErrorMessage(e: unknown): string {
+  let text: string;
+  let kind: string;
+  if (e instanceof StudioConnectError) {
+    text = CONNECT_MESSAGES[e.reason];
+    kind = e.reason;
+  } else if (e instanceof RpcError) {
+    text = e.code === "TIMEOUT" ? HWP_STUDIO_TIMEOUT : e.code === "CLOSED" ? HWP_EDIT_CLOSED : HWP_STUDIO_FAILED;
+    kind = e.code;
+  } else {
+    return errorMessage(e);
+  }
+  console.warn(`hwp studio (${kind}): ${e.message}`);
+  return text;
 }
 
 export interface HandshakeOptions {
@@ -142,6 +176,12 @@ export function handshake(target: Window, o: HandshakeOptions): Promise<MessageP
   });
 }
 
+/**
+ * How long a request waits for the studio's answer. None of the app's requests (ready, loadFile,
+ * notifySaved) waits on the user, so no answer by then means none is coming.
+ */
+export const RPC_TIMEOUT_MS = 60_000;
+
 type Pending = { resolve(value: unknown): void; reject(error: unknown): void };
 
 /** Requests and events over the port the handshake answered on. */
@@ -158,13 +198,29 @@ export class RpcClient {
     port.onmessage = (e: MessageEvent) => this.receive(e.data);
   }
 
-  call<T>(method: string, params?: unknown, transfer: Transferable[] = []): Promise<T> {
+  /**
+   * Rejects with RpcError TIMEOUT when the studio has not answered in `timeoutMs`, and with SEND when
+   * the request cannot be posted; either way the call is let go of, and a late answer is ignored.
+   */
+  call<T>(method: string, params?: unknown, transfer: Transferable[] = [], timeoutMs = RPC_TIMEOUT_MS): Promise<T> {
     if (this.closed) return Promise.reject(new RpcError("CLOSED", "the studio connection is closed"));
     const id = this.nextId++;
     return new Promise<T>((resolve, reject) => {
-      this.pending.set(id, { resolve: (value) => resolve(value as T), reject });
+      const timer = setTimeout(() => {
+        if (this.pending.delete(id)) reject(new RpcError("TIMEOUT", `no answer to ${method} in ${timeoutMs} ms`));
+      }, timeoutMs);
+      this.pending.set(id, {
+        resolve: (value) => { clearTimeout(timer); resolve(value as T); },
+        reject: (error) => { clearTimeout(timer); reject(error); },
+      });
       const request = { type: "rhwp-request", version: PROTOCOL_VERSION, sessionId: this.sessionId, id, method, params };
-      this.port.postMessage(request, transfer);
+      try {
+        this.port.postMessage(request, transfer);
+      } catch (e) {
+        this.pending.delete(id);
+        clearTimeout(timer);
+        reject(new RpcError("SEND", `${method} could not be sent: ${errorMessage(e)}`));
+      }
     });
   }
 

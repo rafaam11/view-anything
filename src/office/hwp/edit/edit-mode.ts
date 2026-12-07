@@ -7,7 +7,7 @@ import { platform } from "../../../platform";
 import { addRecent } from "../../../recent";
 import { currentMode } from "../../../theme";
 import {
-  DISCARD, errorMessage, HWP_EDIT_CLOSED, HWP_FILE_TYPE, HWP_HWP3_SAVE_AS, HWP_LOSS_CONFIRM, HWP_RECOVERED_CHANGED_SAVE_AS,
+  DISCARD, HWP_EDIT_CLOSED, HWP_FILE_TYPE, HWP_HWP3_SAVE_AS, HWP_LOSS_CONFIRM, HWP_RECOVERED_CHANGED_SAVE_AS,
   HWP_RECOVERED_HWP_SAVE_AS, HWP_SAVE_ANYWAY, HWP_SAVE_AS_TITLE, HWP_SAVING, HWP_UNVERIFIED,
 } from "../../../ui/strings";
 import { toast } from "../../../ui/toast";
@@ -18,13 +18,20 @@ import type { VaFileCommand, VaHostHandler } from "../studio-ext/contract";
 import { backupKey, backupName } from "./backup";
 import { sha256Hex } from "./hash";
 import { BEAT_MS, beat, type DraftStore, type FoundDraft, forgetDraft, idbDraftStore, recordDraft } from "./recovery";
-import { createSaver, type SaveIo } from "./save";
-import { connectStudio, type StudioConnection, StudioConnectError, seedStudioTheme, watchTheme } from "./studio-host";
+import { createSaver, type SaveIo, type SaveResult } from "./save";
+import {
+  connectStudio, type StudioConnection, StudioConnectError, seedStudioTheme, studioErrorMessage, watchTheme,
+} from "./studio-host";
+
+// The viewer words a failed entry with this once the module has loaded.
+export { studioErrorMessage } from "./studio-host";
 
 /** The largest document edit mode takes, the read view's limit. */
 export const EDIT_MAX_BYTES = 100 * 1024 * 1024;
 /** How long a connected studio has to answer `ready` and open the document. */
 export const ENTRY_TIMEOUT_MS = 30_000;
+/** How long a save's check may take to open the export again; the save stops when it has not. */
+export const VERIFY_TIMEOUT_MS = 60_000;
 
 export interface EditOptions {
   path: string;
@@ -82,8 +89,9 @@ function saveIo(studio: () => StudioConnection, path: () => string, deleteDraft:
     },
     studioPageCount: async () => studio().host.pageCount(),
     async verifyPages(b) {
-      // The worker takes the buffer it is given, so it gets a copy.
-      const { worker, sizes } = await openInWorker(new Uint8Array(b).buffer);
+      // The worker takes the buffer it is given, so it gets a copy. One that does not answer in
+      // time is terminated, and the save stops unverified.
+      const { worker, sizes } = await openInWorker(new Uint8Array(b).buffer, VERIFY_TIMEOUT_MS);
       worker.terminate();
       return sizes.length;
     },
@@ -94,7 +102,11 @@ function saveIo(studio: () => StudioConnection, path: () => string, deleteDraft:
     writeNew: (p, data) => platform.writeFileNew(p, data),
     read: async p => new Uint8Array(await platform.readFileRaw(p)),
     async notifySaved(fileName) {
-      await studio().rpc.call("notifySaved", { fileName });
+      try {
+        await studio().rpc.call("notifySaved", { fileName });
+      } catch (e) {
+        throw new Error(studioErrorMessage(e));
+      }
     },
     deleteDraft,
     pickPath: (_name, format) => platform.saveDialog({
@@ -180,6 +192,8 @@ export async function enterEdit(root: HTMLElement, o: EditOptions): Promise<Edit
     await dropDrafts();
   }), dirty);
   let saving = false;
+  /** A save found the file changed on disk: 편집 끝내기 reads it again for the read view. */
+  let conflicted = false;
   const title = () => { void platform.setWindowTitle((dirty() ? "● " : "") + saver.state.name).catch(() => {}); };
 
   /** Beats for the session's drafts and notes a draft id it has not seen. */
@@ -220,8 +234,11 @@ export async function enterEdit(root: HTMLElement, o: EditOptions): Promise<Edit
     const { path, name, base, format } = saver.state;
     dispose();
     void dropDrafts();
+    // After a conflict the read view shows the file as it is now; the bytes this window last had
+    // when it cannot be read.
+    const bytes = conflicted ? await platform.readFileRaw(path).then(b => new Uint8Array(b), () => base) : base;
     // HWP 3 stays HWP 3 until it is saved under another name.
-    o.onExit({ path, name, bytes: base, format: path === o.path ? o.format : format });
+    o.onExit({ path, name, bytes, format: path === o.path ? o.format : format });
     return true;
   };
   /** The leave in progress: a second 편집 끝내기 while its question is open gets the same answer. */
@@ -236,20 +253,20 @@ export async function enterEdit(root: HTMLElement, o: EditOptions): Promise<Edit
     }
     return leaving;
   };
-  const failed = (e: unknown) => { void platform.alert(errorMessage(e)).catch(() => {}); };
+  const failed = (e: unknown) => { void platform.alert(studioErrorMessage(e)).catch(() => {}); };
   /**
    * One save at a time, with the editor out of reach until it ends: an edit typed after the export
    * would not be in the file, yet the studio would count it as saved. Whatever the save did not
    * report itself ends in an alert.
    */
-  const runSave = async (work: () => Promise<unknown>) => {
+  const runSave = async (work: () => Promise<SaveResult>) => {
     if (saving) return;
     saving = true;
     container.setAttribute("inert", "");
     try {
-      await work();
+      if (await work() === "conflict") conflicted = true;
     } catch (e) {
-      await platform.alert(errorMessage(e)).catch(() => {});
+      await platform.alert(studioErrorMessage(e)).catch(() => {});
     } finally {
       saving = false;
       container.removeAttribute("inert");

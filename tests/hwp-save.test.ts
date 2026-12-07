@@ -2,7 +2,7 @@ import { expect, test, vi } from "vitest";
 import { type ContentLossRecord, lossKey, lossLines } from "../src/office/hwp/edit/loss";
 import { createSaver, type SaveIo, type SaveState } from "../src/office/hwp/edit/save";
 import {
-  CONFLICT_RELOAD, HWP_BACKUP_FAILED, HWP_EXPORT_FAILED, HWP_HWP3_SAVE_AS, HWP_LOSS_SAVE_AS, HWP_LOSS_UNREADABLE,
+  CONFLICT_EDIT_MODE, HWP_BACKUP_FAILED, HWP_EXPORT_FAILED, HWP_HWP3_SAVE_AS, HWP_LOSS_SAVE_AS, HWP_LOSS_UNREADABLE,
   HWP_PAGES_DIFFER, HWP_REREAD_DIFFERS, HWP_SAVE_AS_TYPE, HWP_VERIFY_FAILED, SAVED,
 } from "../src/ui/strings";
 
@@ -59,11 +59,11 @@ test("a document without changes is not saved", async () => {
   expect(io.exportWithReport).not.toHaveBeenCalled();
 });
 
-test("an export that throws is reported and nothing is written", async () => {
+test("an export that throws is reported with its cause and nothing is written", async () => {
   const { io, saver, wrote } = setup();
   io.exportWithReport.mockRejectedValue(new Error("wasm"));
   expect(await saver.save()).toBe("failed");
-  expect(io.alert).toHaveBeenCalledWith(HWP_EXPORT_FAILED);
+  expect(io.alert).toHaveBeenCalledWith(`${HWP_EXPORT_FAILED} wasm`);
   expect(io.writeChecked).not.toHaveBeenCalled();
   expect(wrote()).toBe(0);
 });
@@ -111,11 +111,11 @@ test("a document that opens again with another page count is not written", async
   expect(io.backup).not.toHaveBeenCalled();
 });
 
-test("a document that does not open again is not written", async () => {
+test("a document that does not open again is not written, and the alert says why", async () => {
   const { io, saver, wrote } = setup();
   io.verifyPages.mockRejectedValue(new Error("corrupt"));
   expect(await saver.save()).toBe("failed");
-  expect(io.alert).toHaveBeenCalledWith(HWP_VERIFY_FAILED);
+  expect(io.alert).toHaveBeenCalledWith(`${HWP_VERIFY_FAILED} corrupt`);
   expect(wrote()).toBe(0);
 });
 
@@ -129,20 +129,22 @@ test("the original is backed up once, before the session's first overwrite", asy
   expect(saver.state.backedUp).toBe(true);
 });
 
-test("a backup that fails stops the overwrite", async () => {
+test("a backup that fails stops the overwrite, and the alert says why", async () => {
   const { io, saver, wrote } = setup();
   io.backup.mockRejectedValue(new Error("disk full"));
   expect(await saver.save()).toBe("failed");
-  expect(io.alert).toHaveBeenCalledWith(HWP_BACKUP_FAILED);
+  expect(io.alert).toHaveBeenCalledWith(`${HWP_BACKUP_FAILED} disk full`);
   expect(wrote()).toBe(0);
   expect(saver.state.backedUp).toBe(false);
 });
 
-test("a file changed on disk is not overwritten", async () => {
+test("a file changed on disk is not overwritten, and the notice names what edit mode can do", async () => {
   const { disk, io, saver } = setup();
   disk.set(PATH, new Uint8Array([9]));
   expect(await saver.save()).toBe("conflict");
-  expect(io.notice).toHaveBeenCalledWith(CONFLICT_RELOAD, "warning");
+  expect(io.notice).toHaveBeenCalledWith(CONFLICT_EDIT_MODE, "warning");
+  // Edit mode has no 다시 읽기.
+  expect(CONFLICT_EDIT_MODE).not.toContain("다시 읽");
   expect(io.notifySaved).not.toHaveBeenCalled();
   expect(saver.state.base).toBe(ORIGINAL);
 });

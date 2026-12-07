@@ -25,10 +25,18 @@ const state = vi.hoisted(() => ({
   /** Backup folders asked for (by key), and what was opened with the default app. */
   dirs: [] as string[],
   shown: [] as string[],
+  /** Warning and info notices, as [text, kind]. */
+  notices: [] as [string, string][],
+  /** The file cannot be read (it was deleted, or the disk is gone). */
+  readFails: false,
 }));
 vi.mock("../src/platform", () => ({ platform: {
   fileSize: async () => state.size >= 0 ? state.size : state.bytes.length,
-  readFileRaw: async () => state.bytes.slice().buffer,
+  readFileRaw: async () => {
+    if (state.readFails) throw new Error("the file is gone");
+    return state.bytes.slice().buffer;
+  },
+  notice: async (message: string, kind: string) => { state.notices.push([message, kind]); },
   hwpBackup: async (key: string, name: string) => {
     state.backups.push([key, name]);
     await state.hold;
@@ -131,15 +139,17 @@ vi.mock("../src/office/hwp/edit/studio-host", async importOriginal => {
 
 import { OPEN_EVENT } from "../src/open-route";
 import { backupKey } from "../src/office/hwp/edit/backup";
-import { EDIT_MAX_BYTES, ENTRY_TIMEOUT_MS, enterEdit } from "../src/office/hwp/edit/edit-mode";
+import { EDIT_MAX_BYTES, ENTRY_TIMEOUT_MS, enterEdit, VERIFY_TIMEOUT_MS } from "../src/office/hwp/edit/edit-mode";
 import { sha256Hex } from "../src/office/hwp/edit/hash";
 import { BEAT_MS, type FoundDraft, recordDraft } from "../src/office/hwp/edit/recovery";
-import { StudioConnectError } from "../src/office/hwp/edit/studio-host";
+import { RpcError, StudioConnectError } from "../src/office/hwp/edit/studio-host";
+import { ENGINE_TIMEOUT } from "../src/office/hwp/open-worker";
 import viewer from "../src/office/hwp/viewer";
 import { approveUpdateUnload, lockUpdateInput, updateDirty } from "../src/update/guard";
 import {
-  DISCARD, DISCARD_CLOSE, HWP_BACKUP_FAILED, HWP_EDIT_FAILED, HWP_HWP3_SAVE_AS, HWP_RECOVERED_CHANGED_SAVE_AS,
-  HWP_RECOVERED_HWP_SAVE_AS, HWP_SAVING,
+  CONFLICT_EDIT_MODE, DISCARD, DISCARD_CLOSE, HWP_BACKUP_FAILED, HWP_EDIT_FAILED, HWP_HWP3_SAVE_AS,
+  HWP_RECOVERED_CHANGED_SAVE_AS, HWP_RECOVERED_HWP_SAVE_AS, HWP_SAVING, HWP_STUDIO_LOAD, HWP_STUDIO_TIMEOUT, HWP_VERIFY_FAILED,
+  SAVED,
 } from "../src/ui/strings";
 
 const SAMPLE = new Uint8Array(readFileSync(resolve(__dirname, "fixtures/hwp/sample.hwpx")));
@@ -148,14 +158,17 @@ const A4 = { width: 793.7, height: 1122.5 };
 class FakeWorker {
   static all: FakeWorker[] = [];
   static reply: FromWorker = { type: "opened", format: "hwpx", pages: [A4] };
+  /** Workers started while set never answer `open`, like an engine that hangs. */
+  static silent = false;
   onmessage: ((e: MessageEvent<FromWorker>) => void) | null = null;
   onerror: ((e: ErrorEvent) => void) | null = null;
   sent: ToWorker[] = [];
   terminated = false;
+  readonly silent = FakeWorker.silent;
   constructor() { FakeWorker.all.push(this); }
   postMessage(message: ToWorker) {
     this.sent.push(message);
-    if (message.type === "open") queueMicrotask(() => this.onmessage?.({ data: FakeWorker.reply } as MessageEvent<FromWorker>));
+    if (message.type === "open" && !this.silent) queueMicrotask(() => this.onmessage?.({ data: FakeWorker.reply } as MessageEvent<FromWorker>));
   }
   terminate() { this.terminated = true; }
   /** The document this worker was asked to open. */
@@ -191,12 +204,13 @@ async function edit(file = "sample.hwpx", bytes = SAMPLE) {
 beforeEach(() => {
   Object.assign(state, {
     size: -1, alerts: [], titles: [], asked: [], answer: true, decide: null, opened: [], close: null,
-    backups: [], hold: null, pick: null, dirs: [], shown: [],
+    backups: [], hold: null, pick: null, dirs: [], shown: [], notices: [], readFails: false,
   });
   Object.assign(studio, { log: [], hosts: [], fail: null, answer: studio.loaded, calls: [], wasmUrl: "", disposed: 0, draft: null });
   Object.assign(drafts, { rows: {}, deleted: [] });
   FakeWorker.all = [];
   FakeWorker.reply = { type: "opened", format: "hwpx", pages: [A4] };
+  FakeWorker.silent = false;
   localStorage.clear();
   document.body.replaceChildren();
 });
@@ -259,19 +273,28 @@ test("entering edit mode hands the studio a copy of the document and hides the d
   expect(state.titles.at(-1)).toBe("sample.hwpx");
 });
 
-test.each([["timeout", "no answer in 10000 ms"], ["load", "the studio page failed to load"]] as const)(
-  "a studio that fails to connect (%s) gives the read view back with the same bytes",
-  async (reason, detail) => {
+test.each([
+  ["timeout", HWP_STUDIO_TIMEOUT, "no answer in 10000 ms"],
+  ["load", HWP_STUDIO_LOAD, "the studio page failed to load"],
+] as const)(
+  "a studio that fails to connect (%s) gives the read view back with the same bytes, and says why in Korean",
+  async (reason, message, detail) => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     studio.fail = reason;
     const { el, button, bar } = await open();
     button.click();
     await vi.waitFor(() => { expect(el.querySelector(".hwp-pages")).not.toBeNull(); });
-    expect(state.alerts).toEqual([`${HWP_EDIT_FAILED} ${detail}`]);
+    expect(state.alerts).toEqual([`${HWP_EDIT_FAILED} ${message}`]);
+    // The English detail is for the console only.
+    expect(state.alerts[0]).not.toContain(detail);
+    expect(state.alerts[0]).not.toMatch(/[A-Za-z]/);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining(detail));
     expect(el.querySelector("iframe")).toBeNull();
     expect(el.querySelector(".hwp-edit")).toBeNull();
     expect(FakeWorker.all).toHaveLength(2);
     expect(FakeWorker.all[1].document).toEqual(SAMPLE);
     expect(bar.hidden).toBe(false);
+    warn.mockRestore();
   },
 );
 
@@ -430,7 +453,7 @@ test("the editor takes input again after a save that fails, throws or is cancell
   state.hold = full;
   handler().run("save");
   expect(inert(frame)).toBe(true);
-  await vi.waitFor(() => { expect(state.alerts).toEqual([HWP_BACKUP_FAILED]); });
+  await vi.waitFor(() => { expect(state.alerts).toEqual([`${HWP_BACKUP_FAILED} disk full`]); });
   await settle();
   expect(inert(frame)).toBe(false);
   expect(state.bytes).toEqual(SAMPLE);
@@ -449,6 +472,92 @@ test("the editor takes input again after a save that fails, throws or is cancell
   expect(inert(frame)).toBe(true);
   await settle();
   expect(inert(frame)).toBe(false);
+});
+
+test("a save whose check never answers ends unverified after its time, and the next save can run (I1)", async () => {
+  const { frame } = await edit();
+  host().set(true);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  FakeWorker.silent = true;
+  handler().run("save");
+  await vi.advanceTimersByTimeAsync(0);
+  const check = FakeWorker.all.at(-1)!;
+  expect(check.document).toEqual(new Uint8Array([1, 2, 3]));
+  expect(check.terminated).toBe(false);
+  expect(inert(frame)).toBe(true);
+  expect(handler().disabledReason("save")).toBe(HWP_SAVING);
+
+  await vi.advanceTimersByTimeAsync(VERIFY_TIMEOUT_MS);
+  expect(check.terminated).toBe(true);
+  await vi.waitFor(() => { expect(inert(frame)).toBe(false); });
+  expect(handler().disabledReason("save")).toBeNull();
+  expect(state.alerts).toEqual([`${HWP_VERIFY_FAILED} ${ENGINE_TIMEOUT(VERIFY_TIMEOUT_MS)}`]);
+  expect(state.backups).toEqual([]);
+  expect(state.bytes).toEqual(SAMPLE);
+
+  FakeWorker.silent = false;
+  handler().run("save");
+  await vi.waitFor(() => { expect(state.bytes).toEqual(new Uint8Array([1, 2, 3])); });
+  await vi.waitFor(() => { expect(inert(frame)).toBe(false); });
+  expect(state.alerts).toHaveLength(1);
+});
+
+test("a file saved and checked stays saved when the studio cannot be told, and the alert is in Korean", async () => {
+  await edit();
+  host().set(true);
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  studio.answer = method => method === "notifySaved"
+    ? Promise.reject(new RpcError("TIMEOUT", "no answer to notifySaved in 60000 ms"))
+    : studio.loaded(method);
+  handler().run("save");
+  await vi.waitFor(() => { expect(state.alerts).toEqual([HWP_STUDIO_TIMEOUT]); });
+  expect(state.bytes).toEqual(new Uint8Array([1, 2, 3]));
+  expect(document.querySelector(".va-toast")?.textContent).toBe(SAVED);
+  // The studio still counts its changes as unsaved.
+  expect(state.titles.at(-1)).toBe("● sample.hwpx");
+  expect(warn).toHaveBeenCalledWith(expect.stringContaining("no answer to notifySaved"));
+  warn.mockRestore();
+});
+
+test("a save over a file changed on disk is refused, and 편집 끝내기 shows the file as it is now (M1)", async () => {
+  const { el } = await edit();
+  host().set(true);
+  const changed = new Uint8Array([7, 7, 7]);
+  state.bytes = changed;
+  handler().run("save");
+  await vi.waitFor(() => { expect(state.notices).toEqual([[CONFLICT_EDIT_MODE, "warning"]]); });
+  await vi.waitFor(() => { expect(handler().disabledReason("finish")).toBeNull(); });
+  expect(state.bytes).toEqual(changed);
+  expect(state.alerts).toEqual([]);
+
+  handler().run("finish");
+  await vi.waitFor(() => { expect(el.querySelector(".hwp-pages")).not.toBeNull(); });
+  expect(state.asked).toEqual([[DISCARD, undefined]]);
+  expect(FakeWorker.all.at(-1)!.document).toEqual(changed);
+});
+
+test("after a conflict, 편집 끝내기 falls back to the bytes it had when the file cannot be read (M1)", async () => {
+  const { el } = await edit();
+  host().set(true);
+  state.bytes = new Uint8Array([7, 7, 7]);
+  handler().run("save");
+  await vi.waitFor(() => { expect(state.notices).toEqual([[CONFLICT_EDIT_MODE, "warning"]]); });
+  await vi.waitFor(() => { expect(handler().disabledReason("finish")).toBeNull(); });
+
+  state.readFails = true;
+  handler().run("finish");
+  await vi.waitFor(() => { expect(el.querySelector(".hwp-pages")).not.toBeNull(); });
+  expect(FakeWorker.all.at(-1)!.document).toEqual(SAMPLE);
+  expect(state.alerts).toEqual([]);
+});
+
+test("편집 끝내기 without a conflict hands back the bytes it has, without reading the disk again", async () => {
+  const { el } = await edit();
+  // Changed on disk, but no save found out: the read view gets what the window had.
+  state.bytes = new Uint8Array([7, 7, 7]);
+  handler().run("finish");
+  await vi.waitFor(() => { expect(el.querySelector(".hwp-pages")).not.toBeNull(); });
+  expect(FakeWorker.all.at(-1)!.document).toEqual(SAMPLE);
 });
 
 test("while a save runs, 저장, 다른 이름으로 저장 and 편집 끝내기 wait for it", async () => {

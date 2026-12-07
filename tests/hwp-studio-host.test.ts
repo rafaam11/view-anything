@@ -4,14 +4,19 @@ import {
   connectStudio,
   createStudioFrame,
   handshake,
+  RPC_TIMEOUT_MS,
   RpcClient,
   RpcError,
   StudioConnectError,
   seedStudioTheme,
+  studioErrorMessage,
   studioUrl,
   watchTheme,
 } from "../src/office/hwp/edit/studio-host";
 import type { ThemeMode } from "../src/theme";
+import {
+  HWP_EDIT_CLOSED, HWP_STUDIO_FAILED, HWP_STUDIO_LOAD, HWP_STUDIO_NO_HOST, HWP_STUDIO_REJECTED, HWP_STUDIO_TIMEOUT,
+} from "../src/ui/strings";
 
 const CAPABILITIES = [
   "transferable-array-buffer",
@@ -239,6 +244,73 @@ test("RpcClient.close rejects pending and later calls", async () => {
   rpc.close();
   expect(await pending).toBeInstanceOf(RpcError);
   expect(await failure(rpc.call("ready"))).toBeInstanceOf(RpcError);
+});
+
+/** The calls the client still waits on. */
+const pendingCalls = (rpc: RpcClient) => (rpc as unknown as { pending: Map<number, unknown> }).pending.size;
+
+test("RpcClient gives up on a request the studio never answers (I1)", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const { rpc, requests } = rpcPair(() => {});
+  const result = failure(rpc.call("notifySaved", { fileName: "a.hwpx" }));
+  await vi.advanceTimersByTimeAsync(RPC_TIMEOUT_MS - 1);
+  expect(pendingCalls(rpc)).toBe(1);
+  await vi.advanceTimersByTimeAsync(1);
+  const e = await result;
+  expect(e).toBeInstanceOf(RpcError);
+  expect(e).toMatchObject({ code: "TIMEOUT", message: `no answer to notifySaved in ${RPC_TIMEOUT_MS} ms` });
+  expect(pendingCalls(rpc)).toBe(0);
+  expect(requests).toHaveLength(1);
+});
+
+test("RpcClient takes a per-call time limit and leaves no timer once answered", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const silent = rpcPair(() => {});
+  const result = failure(silent.rpc.call("ready", undefined, [], 50));
+  await vi.advanceTimersByTimeAsync(50);
+  expect(await result).toMatchObject({ code: "TIMEOUT" });
+
+  const { rpc } = rpcPair((r, port) => port.postMessage(response(r, { result: true })));
+  const answered = rpc.call("ready");
+  await vi.waitFor(() => expect(pendingCalls(rpc)).toBe(0));
+  expect(await answered).toBe(true);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test("RpcClient rejects with SEND and lets the call go when the request cannot be posted (I1)", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const { rpc } = rpcPair(() => {});
+  const port = (rpc as unknown as { port: MessagePort }).port;
+  vi.spyOn(port, "postMessage").mockImplementation(() => { throw new DOMException("could not be cloned", "DataCloneError"); });
+  const e = await failure(rpc.call("loadFile", { data: () => {} }));
+  expect(e).toBeInstanceOf(RpcError);
+  expect(e).toMatchObject({ code: "SEND" });
+  expect((e as RpcError).message).toContain("could not be cloned");
+  expect(pendingCalls(rpc)).toBe(0);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test.each([
+  [new StudioConnectError("timeout", "no answer in 10000 ms"), HWP_STUDIO_TIMEOUT],
+  [new StudioConnectError("load", "the studio page failed to load"), HWP_STUDIO_LOAD],
+  [new StudioConnectError("rejected", "UNSUPPORTED_CAPABILITY"), HWP_STUDIO_REJECTED],
+  [new StudioConnectError("no-host", "the studio has no app extension"), HWP_STUDIO_NO_HOST],
+  [new RpcError("TIMEOUT", "no answer to ready in 60000 ms"), HWP_STUDIO_TIMEOUT],
+  [new RpcError("CLOSED", "the studio connection is closed"), HWP_EDIT_CLOSED],
+  [new RpcError("SEND", "loadFile could not be sent: DataCloneError"), HWP_STUDIO_FAILED],
+  [new RpcError("RPC_ERROR", "load failed"), HWP_STUDIO_FAILED],
+] as const)("a studio error reads in Korean, with its English detail in the console (M2): %s", (error, message) => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  expect(studioErrorMessage(error)).toBe(message);
+  expect(message).not.toMatch(/[A-Za-z]/);
+  expect(warn).toHaveBeenCalledTimes(1);
+  expect(warn.mock.calls[0][0]).toContain(error.message);
+});
+
+test("any other error reads as its own message, and nothing is logged", () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  expect(studioErrorMessage(new Error("디스크가 가득 찼습니다"))).toBe("디스크가 가득 찼습니다");
+  expect(warn).not.toHaveBeenCalled();
 });
 
 /** A studio window for connectStudio; the iframe reports it as its contentWindow. */

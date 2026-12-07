@@ -16,18 +16,24 @@ export function failureMessage(code: FailureCode, detail: string): string {
   return MESSAGES[code] ?? `한글 파일을 읽을 수 없습니다: ${detail}`;
 }
 
+/** An open that took longer than it was given. */
+export const ENGINE_TIMEOUT = (ms: number) => `문서 엔진이 ${Math.round(ms / 1000)}초 안에 문서를 열지 못했습니다.`;
+
 /**
- * Starts the worker and opens the document in it; the worker is terminated when that fails.
+ * Starts the worker and opens the document in it; the worker is terminated when that fails, or when
+ * it has not opened the document in `timeoutMs` (no limit when not given).
  * `bytes` is transferred to the worker, so the caller keeps no use of it.
  */
-export async function openInWorker(bytes: ArrayBuffer): Promise<{ worker: Worker; sizes: PageSize[] }> {
+export async function openInWorker(bytes: ArrayBuffer, timeoutMs?: number): Promise<{ worker: Worker; sizes: PageSize[] }> {
   let worker: Worker;
   try {
     worker = new Worker(new URL("./engine.worker.ts", import.meta.url), { type: "module" });
   } catch (e) {
     throw new Error(failureMessage("engine", errorMessage(e)));
   }
+  let timer: ReturnType<typeof setTimeout> | undefined;
   const opened = new Promise<PageSize[]>((resolve, reject) => {
+    if (timeoutMs !== undefined) timer = setTimeout(() => reject(new Error(ENGINE_TIMEOUT(timeoutMs))), timeoutMs);
     worker.onmessage = (e: MessageEvent<FromWorker>) => {
       const m = e.data;
       // The engine lays out at least one page even for an empty document.
@@ -40,11 +46,13 @@ export async function openInWorker(bytes: ArrayBuffer): Promise<{ worker: Worker
       reject(new Error(failureMessage("read", e.message || "문서 엔진이 멈췄습니다.")));
     };
   });
-  worker.postMessage({ type: "open", bytes } satisfies ToWorker, [bytes]);
   try {
+    worker.postMessage({ type: "open", bytes } satisfies ToWorker, [bytes]);
     return { worker, sizes: await opened };
   } catch (e) {
     worker.terminate();
     throw e;
+  } finally {
+    clearTimeout(timer);
   }
 }
