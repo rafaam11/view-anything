@@ -99,7 +99,7 @@ VS Code로 md를 보면 무겁고, 미리보기를 따로 켜야 하고, 렌더�
   - 텍스트 선택·복사
   - http(s)·mailto 링크
 
-  암호·DRM 문서는 거절 문구만 보여 준다. 찾기·탐색 창·편집은 1차 범위 밖이다.
+  암호·DRM 문서는 거절 문구만 보여 준다. 찾기·탐색 창은 1차 범위 밖이다. 편집은 보기 화면이 아니라 `편집` 버튼으로 들어가는 편집 모드가 맡으며 [2026-12-02-hwp-editing-design.md](2026-12-02-hwp-editing-design.md)에서 따로 정한다(v0.20.0). 아래 서술은 보기 화면 기준이다.
 - **엔진**: 레이아웃을 재현해야 하므로 `@rhwp/core`(MIT, Rust→wasm)를 0.9.1로 정확히 고정해 쓴다.
   - wasm 26.6MB와 glue 574KB는 hwp 파일을 열 때만 로드한다.
   - rhwp를 import하는 파일은 `src/office/hwp/engine.ts` 하나다. 이 파일은 Node 테스트에서 실제 wasm으로 돈다.
@@ -174,6 +174,8 @@ VS Code로 md를 보면 무겁고, 미리보기를 따로 켜야 하고, 렌더�
   3. 편집 API가 바뀌었으면 `node scripts/make-hwp-fixtures.mjs`로 픽스처를 다시 만든다.
   4. `npm run build && npm run check:bundle`로 wasm이 한 벌이고 정적 참조가 없는지 확인한다.
   5. 설치 크기를 다시 재고 desktop workflow를 돌린다.
+  6. 편집 모드의 studio를 갱신한다. `vendor/rhwp/UPSTREAM`의 커밋을 새 rhwp-studio로 옮기고 `node scripts/vendor-rhwp-studio.mjs`를 돌린다. `vendor/rhwp/patches/`의 패치가 모두 적용되는지 보고, 안 되면 패치를 새 원본에 맞춰 다시 만들어 `PATCH.md`를 고친다. `scripts/check-bundle.mjs`의 `STUDIO_HOSTS`가 새 studio의 외부 호스트 참조와 맞는지 확인하고, 새 호스트는 무엇인지 검토한 뒤에만 목록에 넣는다. 그 뒤 `npm run build && npm run check:bundle`을 다시 돌린다.
+  7. 초안 스키마를 확인한다. `src/office/hwp/edit/recovery.ts`의 `DraftRecord`(studio의 IndexedDB `rhwpStudioAutosave`/`drafts` 행)와 저장소 이름이 새 studio와 같은지 본다. 다르면 `va.hwp.drafts.v1:` 키의 버전을 올리거나 읽는 쪽을 고친다.
 
 ### v0.3 포인트클라우드 구현 결정
 
