@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, expect, test } from "vitest";
 // @ts-expect-error plain .mjs script without type declarations
-import { checkAssets, checkManifest, checkRuntime } from "../scripts/check-bundle.mjs";
+import { checkAppMarker, checkAssets, checkManifest, checkRuntime, checkStudio } from "../scripts/check-bundle.mjs";
 
 /** Shape of a Vite 8 (rolldown) `dist/.vite/manifest.json`. */
 function manifest(extra: Record<string, unknown> = {}, entryImports: string[] = ["_preload-helper.js"], mdImports: string[] = ["_preload-helper.js"]) {
@@ -250,4 +250,41 @@ test("cli fails when the runtime bundle is missing or uses Tauri", () => {
   const tauri = runCli(manifest(), {}, "(function(){window.__TAURI__})();");
   expect(tauri.status).toBe(1);
   expect(tauri.stderr).toMatch(/Tauri/);
+});
+
+const studioFiles: Record<string, string> = {
+  "index.html": "<html>",
+  "assets/main-1.js": `x="va-studio-ext:1";u="https://cdn.jsdelivr.net/a"`,
+};
+const studioRead = (files: Record<string, string>) => (n: string) => files[n] ?? null;
+
+test("checkStudio accepts a clean studio bundle", () => {
+  expect(checkStudio(Object.keys(studioFiles), studioRead(studioFiles))).toEqual([]);
+});
+
+test("checkStudio rejects wasm, service workers and manifests", () => {
+  const r = studioRead(studioFiles);
+  const names = Object.keys(studioFiles);
+  expect(checkStudio(["assets/rhwp_bg-1.wasm", ...names], r).join()).toMatch(/wasm/);
+  expect(checkStudio(["sw.js", ...names], r).join()).toMatch(/sw\.js/);
+  expect(checkStudio(["manifest.webmanifest", ...names], r).join()).toMatch(/webmanifest/);
+});
+
+test("checkStudio rejects foreign hosts, canvaskit and a missing marker", () => {
+  const evil = { ...studioFiles, "assets/x.js": `fetch("https://evil.example.net/x")` };
+  expect(checkStudio(Object.keys(evil), studioRead(evil)).join()).toMatch(/evil\.example\.net/);
+  const kit = { ...studioFiles, "assets/x.js": `load("canvaskit.wasm")` };
+  expect(checkStudio(Object.keys(kit), studioRead(kit)).join()).toMatch(/canvaskit/);
+  const bare = { "index.html": "<html>", "assets/main-1.js": "x=1" };
+  expect(checkStudio(Object.keys(bare), studioRead(bare)).join()).toMatch(/va-studio-ext:1/);
+});
+
+test("checkStudio ignores prose that is not a dotted host", () => {
+  const prose = { ...studioFiles, "assets/x.js": 'msg="http://IP 주소"' };
+  expect(checkStudio(Object.keys(prose), studioRead(prose))).toEqual([]);
+});
+
+test("checkAppMarker keeps the studio extension out of app chunks", () => {
+  expect(checkAppMarker(["index-1.js"], () => "va-studio-ext:1").join()).toMatch(/studio-ext/);
+  expect(checkAppMarker(["index-1.js"], () => "plain")).toEqual([]);
 });

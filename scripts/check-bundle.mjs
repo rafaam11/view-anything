@@ -128,6 +128,62 @@ export function budgetReport(manifest, readChunk) {
   return parts.join(", ");
 }
 
+/**
+ * The embedded rhwp-studio (dist/hwp-studio) shares the app's single wasm (`?wasm=`), so it ships no
+ * .wasm, service worker or web manifest, no canvaskit wasm or Anthropic package specifier, and
+ * only the hosts below (URLs in comments and licence text, or the font CDN it never reaches under CSP).
+ */
+export const STUDIO_HOSTS = ["cdn.jsdelivr.net", "www.w3.org", "example.com"];
+export const FORBIDDEN_STUDIO = /canvaskit\.wasm|["']canvaskit-wasm["']|@anthropic-ai\//;
+const STUDIO_MARKER = "va-studio-ext:1";
+
+/** Problems of the studio bundle; `names` are POSIX relative paths, `read` returns text or null. */
+export function checkStudio(names, read) {
+  const problems = [];
+  for (const n of names) {
+    if (/\.wasm$/i.test(n)) problems.push(`hwp-studio contains ${n}; it must use the app's single wasm`);
+    if (/(^|\/)sw\.js$/i.test(n)) problems.push(`hwp-studio contains ${n}; no service worker is allowed`);
+    if (/\.webmanifest$/i.test(n)) problems.push(`hwp-studio contains ${n}; no web manifest (webmanifest) is allowed`);
+  }
+  let marker = false;
+  for (const n of names) {
+    const code = read(n);
+    if (code === null) continue;
+    if (code.includes(STUDIO_MARKER)) marker = true;
+    const bad = FORBIDDEN_STUDIO.exec(code);
+    if (bad) problems.push(`hwp-studio ${n} references ${bad[0]}`);
+    for (const m of code.matchAll(/https?:\/\/([a-z0-9-]+(?:\.[a-z0-9-]+)+)/gi)) {
+      const host = m[1].toLowerCase();
+      if (!STUDIO_HOSTS.includes(host)) problems.push(`hwp-studio ${n} references the host ${host}`);
+    }
+  }
+  if (!marker) problems.push(`hwp-studio has no ${STUDIO_MARKER} marker; the studio extension is missing from the bundle`);
+  return problems;
+}
+
+/** App chunks must not carry the studio extension (it belongs to the studio bundle only). */
+export function checkAppMarker(names, read) {
+  const problems = [];
+  for (const n of names) {
+    const code = read(n);
+    if (code !== null && code.includes(STUDIO_MARKER)) problems.push(`app chunk ${n} contains the studio-ext marker ${STUDIO_MARKER}`);
+  }
+  return problems;
+}
+
+// Only executable text is scanned: license and notice files (.txt, .json) are notices, not code, and CSP blocks foreign origins anyway.
+const STUDIO_TEXT = /\.(html|m?js|css|svg)$/i;
+
+function listFiles(dir, prefix = "") {
+  const out = [];
+  for (const e of readdirSync(dir, { withFileTypes: true })) {
+    const rel = prefix ? `${prefix}/${e.name}` : e.name;
+    if (e.isDirectory()) out.push(...listFiles(join(dir, e.name), rel));
+    else out.push(rel);
+  }
+  return out;
+}
+
 // The exported-HTML runtime (build/runtime/va-runtime.js) runs from file:// in any browser.
 const TAURI_MARKERS = /@tauri-apps|__TAURI|tauri:\/\/|ipc\.localhost|plugin:dialog/;
 const MODULE_SYNTAX = /^\s*import\s|\bimport\.meta\b|^export\s/m;
@@ -155,6 +211,14 @@ function main() {
   const problems = checkManifest(manifest, readChunk);
   const assets = join(dist, "assets");
   problems.push(...checkAssets(manifest, existsSync(assets) ? readdirSync(assets) : []));
+  const studio = join(dist, "hwp-studio");
+  const studioBuilt = existsSync(studio);
+  if (studioBuilt) {
+    const names = listFiles(studio);
+    problems.push(...checkStudio(names, (rel) => (STUDIO_TEXT.test(rel) ? readFileSync(join(studio, rel), "utf8") : null)));
+  }
+  const appNames = existsSync(assets) ? readdirSync(assets).filter((n) => /\.m?js$/.test(n)) : [];
+  problems.push(...checkAppMarker(appNames, (n) => readFileSync(join(assets, n), "utf8")));
   const runtime = join(root, "build", "runtime", "va-runtime.js");
   if (existsSync(runtime)) problems.push(...checkRuntime(readFileSync(runtime, "utf8")));
   else problems.push(`${runtime} not found; run \`npm run build\` (it builds the exported-HTML runtime first)`);
@@ -162,7 +226,7 @@ function main() {
     for (const p of problems) console.error(p);
     process.exit(1);
   }
-  console.log(`bundle OK: no viewer chunk statically imports three/occt/rhwp, entry and md stay within budget (${budgetReport(manifest, readChunk)}); the html runtime has no Tauri`);
+  console.log(`bundle OK: no viewer chunk statically imports three/occt/rhwp, entry and md stay within budget (${budgetReport(manifest, readChunk)}); the html runtime has no Tauri${studioBuilt ? "; studio has no wasm or foreign hosts" : ""}`);
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
