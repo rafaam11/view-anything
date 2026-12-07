@@ -4,7 +4,7 @@ import { expect, test } from "vitest";
 // @ts-expect-error Node build script tested directly.
 import { escapingImports, isKept } from "../scripts/vendor-rhwp-studio.mjs";
 
-test("isKept keeps studio sources and drops tests, samples, wasm and upstream configs", () => {
+test("isKept keeps studio sources and drops tests, samples, wasm, upstream configs and the AI assistant", () => {
   expect(isKept("rhwp-studio/src/main.ts")).toBe(true);
   expect(isKept("rhwp-shared/pdf/import-worker.js")).toBe(true);
   expect(isKept("assets/fonts/enclosed-pua-metrics.json")).toBe(true);
@@ -15,6 +15,8 @@ test("isKept keeps studio sources and drops tests, samples, wasm and upstream co
     "rhwp-studio/public/rhwp_bg.wasm",
     "rhwp-studio/vite.config.ts",
     "rhwp-studio/package.json",
+    "rhwp-studio/src/ai/plugin.ts",
+    "rhwp-studio/src/ai/ui/ai-panel.css",
   ]) {
     expect(isKept(p), p).toBe(false);
   }

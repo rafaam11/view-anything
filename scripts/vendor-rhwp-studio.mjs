@@ -28,6 +28,8 @@ export function isKept(rel) {
   if (parts[0] !== "rhwp-studio") return false;
   if (parts.length === 1) return true;
   if (["e2e", "tests"].includes(parts[1])) return false;
+  // The AI assistant: the app's studio build defines __RHWP_AI__ false, so it is never loaded.
+  if (parts[1] === "src" && parts[2] === "ai") return false;
   if (parts.length === 2 && (/^(?:package(?:-lock)?\.json|vite\.config\..+|tsconfig.*\.json)$/.test(name) ||
     ["cdp_screenshot.cjs", "hwpctl-test.html", "HOST_FONTS.md"].includes(name))) return false;
   if (parts[1] === "public" && parts[2] !== undefined) {
