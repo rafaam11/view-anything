@@ -1,0 +1,20 @@
+diff --git a/vendor/rhwp/rhwp-studio/src/main.ts b/vendor/rhwp/rhwp-studio/src/main.ts
+index 50b4215..8af0832 100644
+--- a/vendor/rhwp/rhwp-studio/src/main.ts
++++ b/vendor/rhwp/rhwp-studio/src/main.ts
+@@ -70,6 +70,7 @@ import {
+ import { initRhwpDev } from '@/core/rhwp-dev';
+ import { DocumentDirtyState } from '@/core/document-dirty-state';
+ import { initThemeSync, setThemeMode, getThemeMode, getEffectiveTheme } from '@/core/theme';
++import { installVa } from '@va-studio-ext';
+ import { maybeShowSkinOnboarding } from '@/ui/skin-onboarding-dialog';
+ import { analyzeDocumentFonts } from '@/core/document-font-status';
+ import { clearDeclaredLocalPrograms } from '@/core/declared-font-environment';
+@@ -447,6 +448,7 @@ function pruneEmbedChrome(): void {
+   if (last?.classList.contains('md-sep')) last.remove();
+ }
+ if (chromeMode === 'embed') pruneEmbedChrome();
++installVa({ automation, eventBus, dirty: documentState, wasm, autosave: autosaveManager, setThemeMode });
+ 
+ if (chromeMode === 'embed') {
+   // 문서 로드 전에는 InputHandler가 없어 shortcut-map 경로가 저장·인쇄 단축키를

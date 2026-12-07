@@ -1,3 +1,5 @@
 tests/fixtures/** -text
 # Third-party notices ship byte for byte as their packages have them (tests/hwp-notices.test.ts).
 public/licenses/** -text
+# Vendored upstream sources and their patches keep upstream bytes so git apply and re-vendoring stay reproducible.
+vendor/rhwp/** -text

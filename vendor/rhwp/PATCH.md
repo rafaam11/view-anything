@@ -1,0 +1,15 @@
+# rhwp-studio vendor 패치
+
+- 원본: https://github.com/edwardkim/rhwp `981ce66b…` (전체 SHA는 `UPSTREAM`, rhwp-studio 0.9.1). MIT, `LICENSE` 참조.
+- 재생성: `node scripts/vendor-rhwp-studio.mjs` (저장소 루트에서 `git apply`). 스크립트는 이 파일과 `patches/`를 건드리지 않는다.
+- 이 폴더는 `tsc`·Biome·Vitest 대상이 아니다. 수정은 반드시 `patches/NN-*.patch`로 만들고 아래에 기록한다.
+- 가지치기: `e2e/`, `tests/`, `public/samples`, `public/rhwp*`(wasm 글루), upstream의 `vite.config`·`package.json`·`tsconfig`, `*.test.*`.
+  `rhwp-studio/public/fonts`는 upstream에서 `assets/fonts`로 가는 심볼릭 링크라서 실제 폴더(69개)로 풀어 둔다.
+  `src/renderer/square_gradient.sksl`은 `canvaskit-renderer.ts`가 가져오므로 함께 둔다.
+- `@wasm/rhwp.js`, `@rhwp/hwpctrl/studio-plugin`, `@va-studio-ext` 별칭은 vendor 트리가 아니라 앱의 studio 빌드 설정이 정한다.
+
+| 번호 | 파일 | 이유 | upstream 제안 |
+| --- | --- | --- | --- |
+| 01-same-origin-parent | `rhwp-studio/src/embed/protocol.ts` | `isUsableParentOrigin`이 같은 출처(`location.origin`)의 부모를 항상 허용한다. 앱이 같은 출처 iframe으로 studio를 띄울 때 부모 출처가 http(s) 검사에 걸려 핸드셰이크가 거부되지 않게 한다. | 아니오. 앱 내장용 정책이다. |
+| 02-wasm-url | `rhwp-studio/src/core/wasm-bridge.ts` | `?wasm=` 쿼리가 같은 출처 URL이면 `init({ module_or_path })`로 그 wasm을 쓴다. 앱 전체에 wasm을 한 벌만 두기 위함이다. 다른 출처이거나 URL이 잘못되면 기존 `init()`으로 돌아간다. | 가능. 호스트가 wasm 위치를 지정하는 일반 기능이다. |
+| 03-install-va | `rhwp-studio/src/main.ts` | `import { installVa } from '@va-studio-ext'`를 더하고 `pruneEmbedChrome()` 다음에 `installVa({ automation, eventBus, dirty, wasm, autosave, setThemeMode })`를 호출한다. 앱의 `studio-ext/`가 이 `deps`로만 studio에 접근한다. `setThemeMode`는 upstream이 이미 `@/core/theme`에서 import하므로 다시 import하지 않는다. | 아니오. 앱 전용 확장 지점이다. |

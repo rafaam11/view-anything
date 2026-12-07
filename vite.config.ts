@@ -1,4 +1,6 @@
+/// <reference types="vitest/config" />
 import { defineConfig } from "vite";
+import { configDefaults } from "vitest/config";
 // @ts-expect-error type error without @types/node package
 import process from "node:process";
 const host = process.env.TAURI_DEV_HOST;
@@ -31,6 +33,8 @@ export default defineConfig(() => ({
   worker: {
     format: "es" as const,
   },
+  // vendor/rhwp ships upstream tests we do not run.
+  test: { exclude: [...configDefaults.exclude, "vendor/**"] },
   build: {
     target: "es2022",
     // dist/.vite/manifest.json feeds scripts/check-bundle.mjs.

@@ -1,0 +1,33 @@
+diff --git a/vendor/rhwp/rhwp-studio/src/core/wasm-bridge.ts b/vendor/rhwp/rhwp-studio/src/core/wasm-bridge.ts
+index 9c713c4..626fb08 100644
+--- a/vendor/rhwp/rhwp-studio/src/core/wasm-bridge.ts
++++ b/vendor/rhwp/rhwp-studio/src/core/wasm-bridge.ts
+@@ -445,13 +445,27 @@ export class WasmBridge {
+   /** 문서 로드·새 문서·저장 이름 확정 후 알림. 메인 창만 제목 갱신을 구독한다. */
+   onFileNameChanged?: (fileName: string) => void;
+ 
++  /** `?wasm=` 값이 같은 출처 URL일 때만 돌려준다(그 외에는 기본 wasm 경로를 쓴다). */
++  private sameOriginWasmUrl(): string | null {
++    const value = new URLSearchParams(location.search).get('wasm');
++    if (!value) return null;
++    try {
++      const url = new URL(value, location.href);
++      return url.origin === location.origin ? url.href : null;
++    } catch {
++      return null;
++    }
++  }
++
+   async initialize(): Promise<void> {
+     if (this.initialized) return;
+     installCanvasFontSubstitution();
+     this.installMeasureTextWidth();
+     // @wasm path alias는 개발 glue를 가리킬 수 있어 init 반환값을 unknown으로 추론한다.
+     // wasm-bindgen의 InitOutput memory만 선택적으로 읽고, 개발 glue의 memory 부재는 허용한다.
+-    const wasmModule = await init() as { memory?: WebAssembly.Memory };
++    const wasmModule = await (this.sameOriginWasmUrl()
++      ? init({ module_or_path: this.sameOriginWasmUrl() as string })
++      : init()) as { memory?: WebAssembly.Memory };
+     this.wasmLinearMemory = wasmModule.memory ?? null;
+     this.initialized = true;
+     console.log(`[WasmBridge] WASM 초기화 완료 (rhwp ${version()})`);

@@ -1,0 +1,12 @@
+diff --git a/vendor/rhwp/rhwp-studio/src/embed/protocol.ts b/vendor/rhwp/rhwp-studio/src/embed/protocol.ts
+index 6785719..ce059dd 100644
+--- a/vendor/rhwp/rhwp-studio/src/embed/protocol.ts
++++ b/vendor/rhwp/rhwp-studio/src/embed/protocol.ts
+@@ -109,6 +109,7 @@ export function isRequestAttempt(
+ }
+ 
+ export function isUsableParentOrigin(origin: string): boolean {
++  if (origin === location.origin) return true;
+   if (!origin || origin === 'null') return false;
+   try {
+     const protocol = new URL(origin).protocol;
