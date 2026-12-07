@@ -19,7 +19,8 @@ export const CONFLICT_READ_MODE = "파일이 외부에서 바뀌었거나 읽을
 export const HWP_OPEN = "열기…";
 export const HWP_SAVE = "저장";
 export const HWP_SAVE_AS = "다른 이름으로 저장…";
-export const HWP_OPEN_BACKUPS = "백업 폴더 열기";
+export const HWP_PRINT = "인쇄…";
+export const HWP_OPEN_BACKUPS ="백업 폴더 열기";
 export const HWP_FINISH = "편집 끝내기";
 /** The editor iframe's accessible name. */
 export const HWP_FRAME_TITLE = "한글 편집";

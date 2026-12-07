@@ -31,5 +31,5 @@ test("escapingImports lists relative imports that leave the vendored tree", () =
 
 test("vendored tree records its upstream commit and patches", () => {
   expect(readFileSync("vendor/rhwp/UPSTREAM", "utf8")).toMatch(/^981ce66b[0-9a-f]{32}\s*$/);
-  expect(readFileSync("vendor/rhwp/PATCH.md", "utf8")).toMatch(/01-same-origin-parent[\s\S]*02-wasm-url[\s\S]*03-install-va/);
+  expect(readFileSync("vendor/rhwp/PATCH.md", "utf8")).toMatch(/01-same-origin-parent[\s\S]*02-wasm-url[\s\S]*03-install-va[\s\S]*04-links-no-navigate[\s\S]*05-embed-print/);
 });

@@ -119,17 +119,40 @@ test("each file command runs its own name", () => {
   expect(handler.run.mock.calls.map((c) => c[0])).toEqual(["open", "save", "save-as", "open-backups", "finish"]);
 });
 
+test("print asks the studio's print-to-pdf and never goes through the handler", () => {
+  const { automation, ...rest } = fakeDeps();
+  const host = installHost({ automation, ...rest });
+  expect(automation.isEnabled("ext:va-print")).toBe(false);
+
+  const handler = fakeHandler();
+  host.setHostHandler(handler);
+  automation.enabled["file:print-to-pdf"] = false;
+  expect(automation.isEnabled("ext:va-print")).toBe(false);
+
+  automation.enabled["file:print-to-pdf"] = true;
+  expect(automation.isEnabled("ext:va-print")).toBe(true);
+  automation.execute("ext:va-print");
+  expect(automation.calls).toContainEqual(["file:print-to-pdf", undefined, { allowDialog: true }]);
+  expect(handler.run).not.toHaveBeenCalled();
+
+  host.setHostHandler(null);
+  expect(automation.isEnabled("ext:va-print")).toBe(false);
+});
+
 test("the file menu starts with the app's commands, labels and shortcuts", () => {
   const { automation, ...rest } = fakeDeps();
   installHost({ automation, ...rest });
-  expect(automation.menuOrder("file").slice(0, 5)).toEqual([
+  expect(automation.menuOrder("file").slice(0, 6)).toEqual([
     "ext:va-open",
     "ext:va-save",
     "ext:va-save-as",
+    "ext:va-print",
     "ext:va-open-backups",
     "ext:va-finish",
   ]);
-  expect(automation.menuOrder("file")[5]).toBe("file:new-doc");
+  expect(automation.menuOrder("file")[6]).toBe("file:new-doc");
+  expect(automation.shortcut("ext:va-print")).toBe("Alt+P");
+  expect(automation.label("ext:va-print")).toBe("인쇄…");
   expect(automation.shortcut("ext:va-open")).toBe("Alt+O");
   expect(automation.shortcut("ext:va-save")).toBe("Alt+S");
   expect(automation.shortcut("ext:va-save-as")).toBe("Alt+V");

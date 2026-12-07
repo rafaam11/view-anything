@@ -141,7 +141,7 @@
 | 미확인 | 한글 IME, Linux 전부, 이미지가 많은 수십 MB 문서 |
 
 스파이크에서 새로 알게 된 것:
-- embed 모드가 메뉴에서 숨기는 파일 명령도 디스패치는 된다. 그래서 인쇄를 쓰려고 vendor를 고칠 필요가 없다.
+- embed 모드는 숨기는 파일 명령을 등록하지 않으므로 디스패치도 되지 않는다. 인쇄는 `05-embed-print`가 `file:print-to-pdf`만 등록해 두고, studio 메뉴·도구 상자 항목은 그대로 지운다. `ext:va-print`가 유일한 메뉴 항목이다.
 - `?chrome=embed`에서는 메뉴줄·도구상자·상태줄을 `chrome.set({visibility})`로 따로 숨길 수 있다. 표시만 바뀌고 명령은 살아 있다.
 - 자동화 API로 `ext:` 접두 명령을 등록하고 메뉴에 넣을 수 있다(`registerCommand`, `addMenuItem`). 함수를 넘겨야 하므로 iframe 안에서 등록한다.
 - 한글 IME 상태에서 `e.key`는 자모('ㄴ')나 `Process`다. 키는 `e.code`로 판별해야 한다.

@@ -1,0 +1,20 @@
+diff --git a/vendor/rhwp/rhwp-studio/src/main.ts b/vendor/rhwp/rhwp-studio/src/main.ts
+index 8af0832..4921853 100644
+--- a/vendor/rhwp/rhwp-studio/src/main.ts
++++ b/vendor/rhwp/rhwp-studio/src/main.ts
+@@ -405,9 +405,14 @@ const plugins = new PluginHostRegistry({
+ // preventDefault로 계속 삼켜져 브라우저 저장/인쇄 대화상자로 빠지지 않는다.
+ // Ctrl+Shift+S의 셀 블록 문맥 라우터도 Save As가 미등록이면 이벤트만 소비하므로
+ // table:block-sum으로 폴스루하지 않는다. 미등록 커맨드 dispatch는 무해하게 false를 반환한다.
++// 단 file:print-to-pdf는 등록해 둔다: 호스트가 자기 인쇄 항목(ext:va-print)에서 이 커맨드를
++// 실행한다. 메뉴·도구 상자의 studio 항목은 pruneEmbedChrome()이 계속 지운다.
++// file:print(팝업 미리보기)는 미등록 그대로다.
+ registry.registerAll(
+   chromeMode === 'embed'
+-    ? fileCommands.filter((cmd) => !EMBED_HIDDEN_FILE_COMMAND_IDS.includes(cmd.id))
++    ? fileCommands.filter(
++        (cmd) => cmd.id === 'file:print-to-pdf' || !EMBED_HIDDEN_FILE_COMMAND_IDS.includes(cmd.id),
++      )
+     : fileCommands,
+ );
+ registry.registerAll(
