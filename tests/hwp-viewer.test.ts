@@ -18,6 +18,30 @@ vi.mock("../src/platform", () => ({ platform: {
 } }));
 // The edit chunk fails to load, as it would when its file is missing: only the 편집 button imports it.
 vi.mock("../src/office/hwp/edit/edit-mode", () => { throw new Error("the edit chunk is missing"); });
+/** The studio's drafts (what the viewer reads and deletes) and the questions the viewer asks. */
+const drafts = vi.hoisted(() => ({
+  rows: {} as Record<string, unknown>,
+  deleted: [] as string[],
+  dialogs: [] as { message: string; buttons: { label: string; value: string }[]; defaultValue: string; cancelValue: string }[],
+  /** The label of the button the next question gets; null for Esc. */
+  answer: null as string | null,
+}));
+vi.mock("../src/office/hwp/edit/recovery", async importOriginal => ({
+  ...await importOriginal<typeof import("../src/office/hwp/edit/recovery")>(),
+  idbDraftStore: () => ({
+    get: async (id: string) => drafts.rows[id] ?? null,
+    delete: async (id: string) => { drafts.deleted.push(id); delete drafts.rows[id]; },
+  }),
+}));
+vi.mock("../src/ui/dialog", async importOriginal => ({
+  ...await importOriginal<typeof import("../src/ui/dialog")>(),
+  showDialog: async (o: (typeof drafts.dialogs)[number]) => {
+    drafts.dialogs.push(o);
+    return o.buttons.find(b => b.label === drafts.answer)?.value ?? o.cancelValue;
+  },
+}));
+import { sha256Hex } from "../src/office/hwp/edit/hash";
+import { recordDraft } from "../src/office/hwp/edit/recovery";
 import viewer, { COPIED_ALL, COPY_EMPTY, COPY_STOPPED, ENGINE_STOPPED, failureMessage, PAGE_FAILED, readView } from "../src/office/hwp/viewer";
 import { HWP_EDIT, HWP_EDIT_FAILED } from "../src/ui/strings";
 
@@ -92,6 +116,8 @@ beforeEach(() => {
   state.size = -1; state.opened = []; state.alerts = []; state.copied = []; state.copyFails = false;
   FakeWorker.all = []; FakeWorker.throws = false;
   box.width = 900; box.height = 600;
+  Object.assign(drafts, { rows: {}, deleted: [], dialogs: [], answer: null });
+  localStorage.clear();
   document.body.replaceChildren();
 });
 afterEach(() => { document.getSelection()?.removeAllRanges(); });
@@ -492,6 +518,84 @@ test("an edit chunk that cannot be loaded is reported and the read view comes ba
   expect(root.querySelectorAll(".hwp-scroll")).toHaveLength(1);
   expect(root.querySelector("header")!.hidden).toBe(false);
   expect(root.querySelector(".hwp-edit")).toBeNull();
+});
+
+const DRAFT_FOUND = "저장하지 않은 편집 내용이 있습니다";
+/** A draft of "a.hwp" (the bytes `open` reads) left by a window that is gone: it beats no more. */
+async function leaveDraft() {
+  const bytes = new Uint8Array(64); bytes.set(CFB);
+  recordDraft(localStorage, { draftId: "d1", path: "a.hwp", sha256: await sha256Hex(bytes), format: "hwp", time: Date.now() - 60_000 });
+  drafts.rows.d1 = { id: "d1", fileName: "a.hwp", sourceFormat: "hwp", savedAt: Date.now() - 30_000, byteLength: 2, data: new Uint8Array([9, 9]).buffer };
+}
+const draftBannerIn = (root: HTMLElement) =>
+  [...root.querySelectorAll<HTMLElement>('.va-banner[data-kind="warning"]')].find(b => b.textContent?.includes(DRAFT_FOUND)) ?? null;
+const editButton = (root: HTMLElement) => [...root.querySelectorAll("button")].find(b => b.textContent === HWP_EDIT)!;
+
+test("a draft a window left behind is offered over the read view, and 버리기 deletes it", async () => {
+  await leaveDraft();
+  const { root } = await open();
+  await vi.waitFor(() => expect(draftBannerIn(root)).not.toBeNull());
+  const banner = draftBannerIn(root)!;
+  expect(banner.hidden).toBe(false);
+  const buttons = [...banner.querySelectorAll("button")];
+  expect(buttons.map(b => b.textContent)).toEqual(["복구", "버리기"]);
+  buttons[1].click();
+  await vi.waitFor(() => expect(drafts.deleted).toEqual(["d1"]));
+  expect(banner.isConnected).toBe(false);
+  expect(localStorage.getItem("va.hwp.drafts.v1:d1")).toBeNull();
+  // Without a draft, 편집 asks nothing.
+  editButton(root).click();
+  await vi.waitFor(() => expect(state.alerts).toHaveLength(1));
+  expect(drafts.dialogs).toEqual([]);
+});
+
+test("a draft another window is still editing has no banner, and 편집 asks nothing", async () => {
+  await leaveDraft();
+  localStorage.setItem("va.hwp.beat.v1:d1", String(Date.now()));
+  const { root } = await open();
+  await new Promise(r => setTimeout(r, 20));
+  expect(draftBannerIn(root)).toBeNull();
+  editButton(root).click();
+  await vi.waitFor(() => expect(state.alerts).toHaveLength(1));
+  expect(drafts.dialogs).toEqual([]);
+});
+
+test("편집 with a draft asks 복구, 버리고 편집 or 취소 first; 취소 is the safe answer", async () => {
+  await leaveDraft();
+  const { root } = await open();
+  await vi.waitFor(() => expect(draftBannerIn(root)).not.toBeNull());
+  editButton(root).click();
+  await vi.waitFor(() => expect(drafts.dialogs).toHaveLength(1));
+  const question = drafts.dialogs[0];
+  expect(question.message).toContain(DRAFT_FOUND);
+  expect(question.buttons.map(b => b.label)).toEqual(["복구", "버리고 편집", "취소"]);
+  expect(question.defaultValue).toBe(question.buttons[2].value);
+  expect(question.cancelValue).toBe(question.buttons[2].value);
+  await new Promise(r => setTimeout(r, 20));
+  // 취소: still reading, the draft kept.
+  expect(root.querySelector(".hwp-scroll")).not.toBeNull();
+  expect(state.alerts).toEqual([]);
+  expect(drafts.deleted).toEqual([]);
+  expect(draftBannerIn(root)).not.toBeNull();
+
+  // 복구 that cannot start edit mode keeps the draft and its banner.
+  drafts.answer = "복구";
+  editButton(root).click();
+  await vi.waitFor(() => expect(state.alerts).toHaveLength(1));
+  await vi.waitFor(() => expect(root.querySelector(".hwp-scroll")).not.toBeNull());
+  expect(state.alerts[0].startsWith(`${HWP_EDIT_FAILED} `)).toBe(true);
+  expect(drafts.deleted).toEqual([]);
+  expect(draftBannerIn(root)).not.toBeNull();
+
+  // 버리고 편집 deletes the draft before it goes to edit mode.
+  drafts.answer = "버리고 편집";
+  editButton(root).click();
+  await vi.waitFor(() => expect(state.alerts).toHaveLength(2));
+  await vi.waitFor(() => expect(root.querySelector(".hwp-scroll")).not.toBeNull());
+  expect(drafts.deleted).toEqual(["d1"]);
+  expect(localStorage.getItem("va.hwp.drafts.v1:d1")).toBeNull();
+  expect(draftBannerIn(root)).toBeNull();
+  expect(drafts.dialogs).toHaveLength(3);
 });
 
 test("closing the window ends the worker", async () => {

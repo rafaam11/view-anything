@@ -6,13 +6,18 @@ import "../office.css";
 import { platform } from "../../platform";
 import type { Viewer } from "../../registry";
 import { documentBar } from "../../ui/chrome";
+import { showDialog } from "../../ui/dialog";
 import { textButton } from "../../ui/icons";
-import { DISCARD_CLOSE, errorMessage, HWP_EDIT, HWP_EDIT_FAILED, HWP_EDIT_TITLE } from "../../ui/strings";
+import {
+  DISCARD_CLOSE, errorMessage, HWP_DISCARD_EDIT, HWP_DRAFT_FOUND, HWP_EDIT, HWP_EDIT_FAILED, HWP_EDIT_TITLE, HWP_RECOVER,
+} from "../../ui/strings";
 import { toast } from "../../ui/toast";
 import { registerUpdateGuard } from "../../update/guard";
 import { followLink } from "../links";
 import { officeStatusBar, type ZoomAnchor } from "../zoom";
 import type { EditSession } from "./edit/edit-mode";
+import { sha256Hex } from "./edit/hash";
+import { draftBanner, draftTime, type FoundDraft, findDraft, forgetDraft, hasDraft, idbDraftStore, pruneDrafts } from "./edit/recovery";
 import { checkHwpBytes } from "./guard";
 import { openInWorker } from "./open-worker";
 import type { FromWorker, PageSize, TextRun, ToWorker } from "./protocol";
@@ -23,6 +28,18 @@ import { copiedText, paragraphRange, selectionGuard, textLayer, wholeDocument } 
 export { failureMessage, openInWorker } from "./open-worker";
 
 const MAX_BYTES = 100 * 1024 * 1024;
+/** How long a close waits for the session's drafts to go; a row left behind is never offered. */
+const DRAFT_DELETE_MS = 1000;
+
+/** Waits for `work`, but no longer than `ms`. */
+async function settleWithin(work: Promise<unknown>, ms: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([work.catch(() => {}), new Promise<void>(resolve => { timer = setTimeout(resolve, ms); })]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 export const PAGE_FAILED = "이 페이지를 표시하지 못했습니다.";
 export const ENGINE_STOPPED = "문서 엔진이 멈춰 남은 페이지를 표시할 수 없습니다. 파일을 다시 열어 주세요.";
@@ -234,7 +251,8 @@ const viewer: Viewer = {
   async mount(el, path) {
     if (await platform.fileSize(path) > MAX_BYTES) throw new Error("한글 파일이 100 MiB를 초과합니다.");
     const read = await platform.readFileRaw(path);
-    const format = checkHwpBytes(new Uint8Array(read));
+    /** HWP 3 until edit mode saves it under another name. */
+    let format = checkHwpBytes(new Uint8Array(read));
     /** The document as opened: edit mode starts from it, and the read view comes back with it. */
     let current: { path: string; name: string; bytes: Uint8Array } = { path, name: path.split(/[\\/]/).pop() ?? path, bytes: new Uint8Array(read.slice(0)) };
     const { worker, sizes } = await openInWorker(read);
@@ -251,6 +269,27 @@ const viewer: Viewer = {
     let approved = false;
     const dirty = () => session?.dirty ?? false;
 
+    // A draft edit mode left unsaved for this file: offered in a banner and before 편집.
+    const drafts = idbDraftStore();
+    let found: FoundDraft | null = null;
+    let notice: HTMLElement | null = null;
+    let asking = false;
+    const showNotice = () => {
+      notice?.remove(); notice = null;
+      if (!found || session) return;
+      const f = found;
+      notice = draftBanner(f, { recover: () => { void enter(f); }, discard: () => { void dropFound(); } });
+      bar.after(notice);
+    };
+    const dropFound = async () => {
+      const f = found;
+      found = null;
+      notice?.remove(); notice = null;
+      if (!f) return;
+      forgetDraft(localStorage, f.entry.draftId);
+      await drafts.delete(f.entry.draftId).catch(() => {});
+    };
+
     /** Back from edit mode, or after it failed to start: the read view of the current bytes. */
     const backToRead = async () => {
       bar.hidden = false;
@@ -261,8 +300,9 @@ const viewer: Viewer = {
       } catch (e) {
         report(errorMessage(e));
       }
+      showNotice();
     };
-    const enter = async () => {
+    const enter = async (recover?: FoundDraft) => {
       if (entering || session) return;
       entering = true;
       view?.dispose(); view = null;
@@ -270,9 +310,16 @@ const viewer: Viewer = {
       try {
         const { enterEdit } = await import("./edit/edit-mode");
         session = await enterEdit(root, {
-          ...current, format,
-          onExit: next => { session = null; current = next; void backToRead(); },
+          ...current, format, recover, drafts,
+          onExit: next => {
+            session = null;
+            format = next.format;
+            current = { path: next.path, name: next.name, bytes: next.bytes };
+            void backToRead();
+          },
         });
+        // The draft is the session's now, or the session will make its own.
+        found = null;
       } catch (e) {
         report(`${HWP_EDIT_FAILED} ${errorMessage(e)}`);
         await backToRead();
@@ -280,14 +327,58 @@ const viewer: Viewer = {
         entering = false;
       }
     };
-    edit.addEventListener("click", () => { void enter(); });
+    /** 편집: with a draft, asks first whether to recover it, discard it, or stay. */
+    const editClicked = async () => {
+      if (asking || entering || session) return;
+      const f = found;
+      if (!f) return enter();
+      asking = true;
+      let answer: "recover" | "discard" | "cancel";
+      try {
+        answer = await showDialog({
+          message: HWP_DRAFT_FOUND(draftTime(f.record.savedAt), f.changed),
+          kind: "warning",
+          buttons: [
+            { label: HWP_RECOVER, value: "recover", variant: "primary" },
+            { label: HWP_DISCARD_EDIT, value: "discard", variant: "danger" },
+            { label: "취소", value: "cancel" },
+          ],
+          defaultValue: "cancel",
+          cancelValue: "cancel",
+        });
+      } finally {
+        asking = false;
+      }
+      if (answer === "recover") await enter(f);
+      else if (answer === "discard") {
+        await dropFound();
+        await enter();
+      }
+    };
+    edit.addEventListener("click", () => { editClicked().catch(e => report(errorMessage(e))); });
+    // In the background: the read view does not wait for the draft store.
+    void (async () => {
+      try {
+        await pruneDrafts(localStorage, drafts, Date.now());
+        if (!hasDraft(localStorage, path)) return;
+        const f = await findDraft(localStorage, drafts, path, await sha256Hex(current.bytes), Date.now());
+        if (!f || session || entering || current.path !== path) return;
+        found = f;
+        showNotice();
+      } catch {
+        // No draft is offered.
+      }
+    })();
 
     window.addEventListener("beforeunload", e => { if (!approved && dirty()) e.preventDefault(); });
     registerUpdateGuard(dirty, value => { approved = value; });
     await platform.onCloseRequested(async () => {
       if (!approved && dirty() && !await platform.confirmDiscard(DISCARD_CLOSE, "닫기")) return false;
       // The studio asks its own unload question in the frame's window, so the frame goes first.
-      session?.dispose();
+      const s = session;
+      s?.dispose();
+      // 닫기 discards the session's drafts; an update restart keeps them for the next start.
+      if (s && !approved) await settleWithin(s.discardDrafts(), DRAFT_DELETE_MS);
       return true;
     });
   },

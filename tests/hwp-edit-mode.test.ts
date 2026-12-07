@@ -39,6 +39,7 @@ vi.mock("../src/platform", () => ({ platform: {
     state.bytes = data.slice();
     return true;
   },
+  writeFileNew: async (_path: string, data: Uint8Array) => { state.bytes = data.slice(); },
   saveDialog: async () => state.pick ? state.pick() : null,
   hwpBackupDir: async (key: string) => { state.dirs.push(key); return `C:\\backups\\${key}`; },
   openWithDefaultApp: async (path: string) => { state.shown.push(path); },
@@ -55,9 +56,12 @@ vi.mock("@rhwp/core/rhwp_bg.wasm?url", () => ({ default: "/assets/rhwp_bg-T.wasm
 const studio = vi.hoisted(() => {
   class FakeHost {
     dirty = false;
+    /** The studio's autosave draft of the open document. */
+    draftId: string | null = null;
     readonly listeners = new Set<(dirty: boolean) => void>();
     current: unknown = null;
     isDirty() { return this.dirty; }
+    currentDraftId() { return this.draftId; }
     onDirtyChanged(l: (dirty: boolean) => void) { this.listeners.add(l); return () => { this.listeners.delete(l); }; }
     setThemeMode() {}
     setHostHandler(h: unknown) { this.current = h; }
@@ -81,8 +85,19 @@ const studio = vi.hoisted(() => {
     calls: [] as { method: string; params: unknown; transfer: Transferable[] | undefined }[],
     wasmUrl: "",
     disposed: 0,
+    /** The draft id the next studio gives its document. */
+    draft: null as string | null,
   };
 });
+/** The studio's drafts as the app's store sees them: rows to read and the deletes asked for. */
+const drafts = vi.hoisted(() => ({ rows: {} as Record<string, unknown>, deleted: [] as string[] }));
+vi.mock("../src/office/hwp/edit/recovery", async importOriginal => ({
+  ...await importOriginal<typeof import("../src/office/hwp/edit/recovery")>(),
+  idbDraftStore: () => ({
+    get: async (id: string) => drafts.rows[id] ?? null,
+    delete: async (id: string) => { drafts.deleted.push(id); delete drafts.rows[id]; },
+  }),
+}));
 vi.mock("../src/office/hwp/edit/studio-host", async importOriginal => {
   const real = await importOriginal<typeof import("../src/office/hwp/edit/studio-host")>();
   return {
@@ -99,6 +114,7 @@ vi.mock("../src/office/hwp/edit/studio-host", async importOriginal => {
       if (studio.fail === "timeout") throw new real.StudioConnectError("timeout", "no answer in 10000 ms");
       if (studio.fail === "load") throw new real.StudioConnectError("load", "the studio page failed to load");
       const host = new studio.FakeHost();
+      host.draftId = studio.draft;
       studio.hosts.push(host);
       host.setHostHandler(o.handler);
       const rpc = {
@@ -116,10 +132,15 @@ vi.mock("../src/office/hwp/edit/studio-host", async importOriginal => {
 import { OPEN_EVENT } from "../src/open-route";
 import { backupKey } from "../src/office/hwp/edit/backup";
 import { EDIT_MAX_BYTES, ENTRY_TIMEOUT_MS, enterEdit } from "../src/office/hwp/edit/edit-mode";
+import { sha256Hex } from "../src/office/hwp/edit/hash";
+import { BEAT_MS, type FoundDraft, recordDraft } from "../src/office/hwp/edit/recovery";
 import { StudioConnectError } from "../src/office/hwp/edit/studio-host";
 import viewer from "../src/office/hwp/viewer";
 import { approveUpdateUnload, lockUpdateInput, updateDirty } from "../src/update/guard";
-import { DISCARD, DISCARD_CLOSE, HWP_BACKUP_FAILED, HWP_EDIT_FAILED, HWP_HWP3_SAVE_AS, HWP_SAVING } from "../src/ui/strings";
+import {
+  DISCARD, DISCARD_CLOSE, HWP_BACKUP_FAILED, HWP_EDIT_FAILED, HWP_HWP3_SAVE_AS, HWP_RECOVERED_CHANGED_SAVE_AS,
+  HWP_RECOVERED_HWP_SAVE_AS, HWP_SAVING,
+} from "../src/ui/strings";
 
 const SAMPLE = new Uint8Array(readFileSync(resolve(__dirname, "fixtures/hwp/sample.hwpx")));
 const A4 = { width: 793.7, height: 1122.5 };
@@ -172,7 +193,8 @@ beforeEach(() => {
     size: -1, alerts: [], titles: [], asked: [], answer: true, decide: null, opened: [], close: null,
     backups: [], hold: null, pick: null, dirs: [], shown: [],
   });
-  Object.assign(studio, { log: [], hosts: [], fail: null, answer: studio.loaded, calls: [], wasmUrl: "", disposed: 0 });
+  Object.assign(studio, { log: [], hosts: [], fail: null, answer: studio.loaded, calls: [], wasmUrl: "", disposed: 0, draft: null });
+  Object.assign(drafts, { rows: {}, deleted: [] });
   FakeWorker.all = [];
   FakeWorker.reply = { type: "opened", format: "hwpx", pages: [A4] };
   localStorage.clear();
@@ -533,7 +555,7 @@ test("leave() shares the question in progress, and asks again after a no", async
   expect(state.asked).toHaveLength(2);
   answer(true);
   expect(await again).toBe(true);
-  expect(exits).toEqual([{ path: "C:\\a.hwpx", name: "a.hwpx", bytes: SAMPLE }]);
+  expect(exits).toEqual([{ path: "C:\\a.hwpx", name: "a.hwpx", bytes: SAMPLE, format: "hwpx" }]);
   expect(await session.leave()).toBe(true);
   expect(state.asked).toHaveLength(2);
 });
@@ -598,4 +620,176 @@ test("편집 opens again after 편집 끝내기, and the window guards follow th
   expect(await state.close!()).toBe(true);
   expect(studio.disposed).toBe(2);
   expect(el.querySelector("iframe")).toBeNull();
+});
+
+const ENTRY = "va.hwp.drafts.v1:";
+const entry = (id: string) => {
+  const raw = localStorage.getItem(ENTRY + id);
+  return raw === null ? null : JSON.parse(raw) as Record<string, unknown>;
+};
+/** Another window's draft of the same file, as that window recorded it. */
+const otherWindow = () => {
+  recordDraft(localStorage, { draftId: "d2", path: "C:\\docs\\sample.hwpx", sha256: "x", format: "hwpx", time: Date.now() });
+  drafts.rows.d2 = { id: "d2" };
+};
+/** Edits sample.hwpx in a studio whose draft is d1, and waits until the session has recorded it. */
+async function editWithDraft() {
+  studio.draft = "d1";
+  const opened = await edit();
+  await vi.waitFor(() => { expect(entry("d1")).not.toBeNull(); });
+  return opened;
+}
+
+test("the session records its studio's draft under the file, and beats for it", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  await editWithDraft();
+  expect(entry("d1")).toEqual({ draftId: "d1", path: "C:\\docs\\sample.hwpx", sha256: await sha256Hex(SAMPLE), format: "hwpx", time: expect.any(Number) });
+  localStorage.removeItem("va.hwp.beat.v1:d1");
+  vi.advanceTimersByTime(BEAT_MS);
+  expect(localStorage.getItem("va.hwp.beat.v1:d1")).not.toBeNull();
+  // A draft the studio has not made yet is not recorded.
+  studio.draft = null;
+  await edit("other.hwpx");
+  await settle();
+  const keys = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i)!);
+  expect(keys.filter(k => k.startsWith(ENTRY))).toEqual([`${ENTRY}d1`]);
+});
+
+test("a save deletes only this session's draft, and the next beat records it again over the saved file", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  otherWindow();
+  await editWithDraft();
+  host().set(true);
+  handler().run("save");
+  await vi.waitFor(() => { expect(drafts.deleted).toEqual(["d1"]); });
+  expect(state.bytes).toEqual(new Uint8Array([1, 2, 3]));
+  expect(entry("d1")).toBeNull();
+  expect(entry("d2")).not.toBeNull();
+  expect(drafts.rows.d2).toBeDefined();
+
+  vi.advanceTimersByTime(BEAT_MS);
+  const saved = await sha256Hex(new Uint8Array([1, 2, 3]));
+  await vi.waitFor(() => { expect(entry("d1")?.sha256).toBe(saved); });
+  expect(localStorage.getItem("va.hwp.beat.v1:d1")).not.toBeNull();
+});
+
+test("편집 끝내기 that discards deletes only this session's draft", async () => {
+  otherWindow();
+  const { el } = await editWithDraft();
+  host().set(true);
+  handler().run("finish");
+  await vi.waitFor(() => { expect(el.querySelector(".hwp-pages")).not.toBeNull(); });
+  await vi.waitFor(() => { expect(drafts.deleted).toEqual(["d1"]); });
+  expect(entry("d1")).toBeNull();
+  expect(localStorage.getItem("va.hwp.beat.v1:d1")).toBeNull();
+  expect(entry("d2")).not.toBeNull();
+});
+
+test("closing the window with 닫기 deletes this session's draft; staying keeps it", async () => {
+  otherWindow();
+  await editWithDraft();
+  host().set(true);
+  state.answer = false;
+  expect(await state.close!()).toBe(false);
+  expect(drafts.deleted).toEqual([]);
+  expect(entry("d1")).not.toBeNull();
+  state.answer = true;
+  expect(await state.close!()).toBe(true);
+  expect(state.asked).toEqual([[DISCARD_CLOSE, "닫기"], [DISCARD_CLOSE, "닫기"]]);
+  expect(drafts.deleted).toEqual(["d1"]);
+  expect(entry("d1")).toBeNull();
+  expect(entry("d2")).not.toBeNull();
+});
+
+test("an update restart keeps the draft and its entry for the next start", async () => {
+  await editWithDraft();
+  host().set(true);
+  approveUpdateUnload(true);
+  window.dispatchEvent(new Event("beforeunload", { cancelable: true }));
+  window.dispatchEvent(new Event("unload"));
+  expect(await state.close!()).toBe(true);
+  await settle();
+  expect(state.asked).toEqual([]);
+  expect(drafts.deleted).toEqual([]);
+  expect(entry("d1")).not.toBeNull();
+});
+
+/** A draft of `path` the studio kept: three bytes no file has. */
+function found(path: string, format: "hwp" | "hwpx", changed = false): FoundDraft {
+  return {
+    entry: { draftId: "d0", path, sha256: "s", format, time: Date.now() - 60_000 },
+    record: { id: "d0", fileName: "a", sourceFormat: "hwp", savedAt: Date.now() - 30_000, byteLength: 3, data: new Uint8Array([7, 8, 9]).buffer },
+    changed,
+  };
+}
+
+test("a recovered draft opens in the studio and counts as unsaved until it is saved", async () => {
+  const root = document.createElement("div"); document.body.append(root);
+  state.bytes = SAMPLE;
+  recordDraft(localStorage, found("C:\\a.hwp", "hwp").entry);
+  drafts.rows.d0 = found("C:\\a.hwp", "hwp").record;
+  const session = await enterEdit(root, {
+    path: "C:\\a.hwp", name: "a.hwp", bytes: SAMPLE, format: "hwp", recover: found("C:\\a.hwp", "hwp"), onExit() {},
+  });
+  const load = studio.calls.find(c => c.method === "loadFile")!;
+  expect((load.params as { data: Uint8Array; fileName: string }).data).toEqual(new Uint8Array([7, 8, 9]));
+  expect((load.params as { fileName: string }).fileName).toBe("a.hwp");
+  // The window recovering it beats for it, so no other window offers it.
+  expect(localStorage.getItem("va.hwp.beat.v1:d0")).not.toBeNull();
+  expect(host().isDirty()).toBe(false);
+  expect(session.dirty).toBe(true);
+  expect(state.titles.at(-1)).toBe("● a.hwp");
+
+  handler().run("save");
+  await vi.waitFor(() => { expect(state.bytes).toEqual(new Uint8Array([1, 2, 3])); });
+  await vi.waitFor(() => { expect(drafts.deleted).toEqual(["d0"]); });
+  expect(state.alerts).toEqual([]);
+  expect(entry("d0")).toBeNull();
+  expect(session.dirty).toBe(false);
+  session.dispose();
+});
+
+test.each([
+  ["an HWPX file", "C:\\a.hwpx", "hwpx", false, HWP_RECOVERED_HWP_SAVE_AS],
+  ["a file that changed after the draft", "C:\\a.hwp", "hwp", true, HWP_RECOVERED_CHANGED_SAVE_AS],
+] as const)("a draft recovered over %s is saved only under another name", async (_what, path, format, changed, why) => {
+  const root = document.createElement("div"); document.body.append(root);
+  state.bytes = SAMPLE;
+  const session = await enterEdit(root, { path, name: "a", bytes: SAMPLE, format, recover: found(path, format, changed), onExit() {} });
+  let suggested = "";
+  state.pick = async () => { suggested = "asked"; return null; };
+  handler().run("save");
+  await vi.waitFor(() => { expect(suggested).toBe("asked"); });
+  expect(state.alerts).toEqual([why]);
+  expect(state.bytes).toEqual(SAMPLE);
+  expect(drafts.deleted).toEqual([]);
+  session.dispose();
+});
+
+test("an HWP 3 document saved under another name is a plain HWP from then on", async () => {
+  const old = new Uint8Array(64); old.set(new TextEncoder().encode("HWP Document File"));
+  FakeWorker.reply = { type: "opened", format: "hwp", pages: [A4] };
+  const { el, button } = await edit("old.hwp", old);
+  expect(el.querySelector(".hwp-edit .va-banner")).not.toBeNull();
+  host().set(true);
+  state.pick = async () => "C:\\docs\\new.hwp";
+  handler().run("save");
+  await vi.waitFor(() => { expect(state.bytes).toEqual(new Uint8Array([1, 2, 3])); });
+  expect(state.alerts).toEqual([HWP_HWP3_SAVE_AS]);
+  await vi.waitFor(() => { expect(el.querySelector(".hwp-edit .va-banner")).toBeNull(); });
+
+  handler().run("finish");
+  await vi.waitFor(() => { expect(el.querySelector(".hwp-pages")).not.toBeNull(); });
+  button.click();
+  await vi.waitFor(() => { expect(studio.log.filter(m => m === "watchTheme")).toHaveLength(2); });
+  await settle();
+  expect(el.querySelector(".hwp-edit")).not.toBeNull();
+  expect(el.querySelector(".hwp-edit .va-banner")).toBeNull();
+  // 저장 now writes over new.hwp: no alert, no dialog.
+  state.pick = async () => { throw new Error("no dialog expected"); };
+  host().set(true);
+  handler().run("save");
+  await vi.waitFor(() => { expect(state.backups).toHaveLength(1); });
+  await vi.waitFor(() => { expect(state.titles.at(-1)).toBe("new.hwp"); });
+  expect(state.alerts).toEqual([HWP_HWP3_SAVE_AS]);
 });

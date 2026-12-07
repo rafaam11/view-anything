@@ -7,8 +7,8 @@ import { platform } from "../../../platform";
 import { addRecent } from "../../../recent";
 import { currentMode } from "../../../theme";
 import {
-  DISCARD, errorMessage, HWP_EDIT_CLOSED, HWP_FILE_TYPE, HWP_HWP3_SAVE_AS, HWP_LOSS_CONFIRM, HWP_SAVE_ANYWAY,
-  HWP_SAVE_AS_TITLE, HWP_SAVING, HWP_UNVERIFIED,
+  DISCARD, errorMessage, HWP_EDIT_CLOSED, HWP_FILE_TYPE, HWP_HWP3_SAVE_AS, HWP_LOSS_CONFIRM, HWP_RECOVERED_CHANGED_SAVE_AS,
+  HWP_RECOVERED_HWP_SAVE_AS, HWP_SAVE_ANYWAY, HWP_SAVE_AS_TITLE, HWP_SAVING, HWP_UNVERIFIED,
 } from "../../../ui/strings";
 import { toast } from "../../../ui/toast";
 import { openExternalLink } from "../../links";
@@ -16,6 +16,8 @@ import type { HwpContainer } from "../guard";
 import { openInWorker } from "../open-worker";
 import type { VaFileCommand, VaHostHandler } from "../studio-ext/contract";
 import { backupKey, backupName } from "./backup";
+import { sha256Hex } from "./hash";
+import { BEAT_MS, beat, type DraftStore, type FoundDraft, forgetDraft, idbDraftStore, recordDraft } from "./recovery";
 import { createSaver, type SaveIo } from "./save";
 import { connectStudio, type StudioConnection, StudioConnectError, seedStudioTheme, watchTheme } from "./studio-host";
 
@@ -29,17 +31,26 @@ export interface EditOptions {
   name: string;
   bytes: Uint8Array;
   format: HwpContainer;
-  /** Edit mode has ended and taken its frame out: the read view comes back with this document. */
-  onExit(next: { path: string; name: string; bytes: Uint8Array }): void;
+  /** A draft to open in place of `bytes`; the file stays the one at `path`. */
+  recover?: FoundDraft;
+  /** The studio's drafts; the studio's own database when not given. */
+  drafts?: DraftStore;
+  /**
+   * Edit mode has ended and taken its frame out: the read view comes back with this document, in
+   * the format it now has (다른 이름으로 저장 may have moved the window to another file).
+   */
+  onExit(next: { path: string; name: string; bytes: Uint8Array; format: HwpContainer }): void;
 }
 
 export interface EditSession {
-  /** Changes the studio has not saved. */
+  /** Changes not saved yet: the studio's, or a recovered draft not saved since. */
   readonly dirty: boolean;
   /** Ends edit mode, asking first when there are unsaved changes; false when the user stays. */
   leave(): Promise<boolean>;
-  /** Ends edit mode at once (the window is closing): no question, no onExit. */
+  /** Ends edit mode at once (the window is closing): no question, no onExit. Drafts stay. */
   dispose(): void;
+  /** Deletes this session's drafts (the window closes on 닫기). */
+  discardDrafts(): Promise<void>;
 }
 
 /** Rejects with a timeout StudioConnectError when `work` takes longer than `ms`. */
@@ -62,7 +73,7 @@ function copyPath(path: string, format: "hwp" | "hwpx"): string {
 }
 
 /** What a save reaches outside: the connected studio, the disk and the app's dialogs. */
-function saveIo(studio: () => StudioConnection, path: () => string): SaveIo {
+function saveIo(studio: () => StudioConnection, path: () => string, deleteDraft: () => Promise<void>): SaveIo {
   return {
     async exportWithReport(f) {
       const report = studio().host.exportWithReport(f);
@@ -85,8 +96,7 @@ function saveIo(studio: () => StudioConnection, path: () => string): SaveIo {
     async notifySaved(fileName) {
       await studio().rpc.call("notifySaved", { fileName });
     },
-    // Drafts come with recovery; until then there is none to delete.
-    deleteDraft: async () => {},
+    deleteDraft,
     pickPath: (_name, format) => platform.saveDialog({
       title: HWP_SAVE_AS_TITLE,
       defaultPath: copyPath(path(), format),
@@ -114,47 +124,104 @@ export async function enterEdit(root: HTMLElement, o: EditOptions): Promise<Edit
 
   const container = document.createElement("div"); container.className = "hwp-edit";
   Object.assign(container.style, { flex: "1", minHeight: "0", display: "flex", flexDirection: "column" });
+  /** Shown while the window is on the HWP 3 original; 다른 이름으로 저장 moves it off. */
+  let hwp3: HTMLElement | null = null;
   if (o.format === "hwp3") {
-    const banner = document.createElement("div"); banner.className = "va-banner"; banner.dataset.kind = "warning";
-    banner.textContent = HWP_HWP3_SAVE_AS;
-    container.append(banner);
+    hwp3 = document.createElement("div"); hwp3.className = "va-banner"; hwp3.dataset.kind = "warning";
+    hwp3.textContent = HWP_HWP3_SAVE_AS;
+    container.append(hwp3);
   }
   root.append(container);
 
-  let dirty = false;
+  /** The studio's own unsaved changes. */
+  let hostDirty = false;
+  /** A recovered draft is unsaved until it is saved, though the studio opened it clean. */
+  let pendingRecovery = o.recover !== undefined;
+  const dirty = () => hostDirty || pendingRecovery;
   /** Loaded and not yet ended: the studio's commands are taken. */
   let live = false;
   let closed = false;
   let conn: StudioConnection | null = null;
   let stopTheme = () => {};
   let stopDirty = () => {};
+
+  // The studio autosaves the document as a draft under an id its host reports. The session notes
+  // each new id under the file, beats for its ids, and deletes only its own (another window may
+  // have drafts of the same file).
+  const drafts = o.drafts ?? idbDraftStore();
+  const own = new Set<string>(o.recover ? [o.recover.entry.draftId] : []);
+  /** Counts the drops: a hash begun before one is not recorded after it. */
+  let epoch = 0;
+  /** The hash of the file the drafts are made over: a recovered draft keeps its own; null until hashed. */
+  let baseSha: string | null = o.recover?.entry.sha256 ?? null;
+  const dropDrafts = async () => {
+    epoch++;
+    const ids = [...own];
+    own.clear();
+    baseSha = null;
+    for (const id of ids) forgetDraft(localStorage, id);
+    // A row whose delete fails has no entry left: it is never offered, and the studio's own limit drops it.
+    await Promise.all(ids.map(id => drafts.delete(id).catch(() => {})));
+  };
+
   /** The file the window is on; 다른 이름으로 저장 moves it to the new file. */
   const saver = createSaver({
     path: o.path, name: o.name, base: o.bytes,
     format: o.format === "hwp3" ? "hwp" : o.format,
-    saveAsOnly: o.format === "hwp3" ? HWP_HWP3_SAVE_AS : null,
+    saveAsOnly: o.format === "hwp3" ? HWP_HWP3_SAVE_AS
+      : o.recover && o.format === "hwpx" ? HWP_RECOVERED_HWP_SAVE_AS
+      : o.recover?.changed ? HWP_RECOVERED_CHANGED_SAVE_AS : null,
     accepted: null, backedUp: false,
   }, saveIo(() => {
     if (!conn) throw new Error(HWP_EDIT_CLOSED);
     return conn;
-  }, () => saver.state.path), () => dirty);
+  }, () => saver.state.path, async () => {
+    pendingRecovery = false;
+    await dropDrafts();
+  }), dirty);
   let saving = false;
-  const title = () => { void platform.setWindowTitle((dirty ? "● " : "") + saver.state.name).catch(() => {}); };
+  const title = () => { void platform.setWindowTitle((dirty() ? "● " : "") + saver.state.name).catch(() => {}); };
+
+  /** Beats for the session's drafts and notes a draft id it has not seen. */
+  const tick = async () => {
+    if (closed) return;
+    try {
+      const now = Date.now();
+      for (const id of own) beat(localStorage, id, now);
+      const id = live ? conn?.host.currentDraftId() : null;
+      if (!id || own.has(id)) return;
+      const at = epoch;
+      const sha = baseSha ?? await sha256Hex(saver.state.base);
+      if (closed || at !== epoch || own.has(id)) return;
+      const { path, format } = saver.state;
+      recordDraft(localStorage, { draftId: id, path, sha256: sha, format, time: Date.now() });
+      beat(localStorage, id, Date.now());
+      own.add(id);
+      baseSha = sha;
+    } catch {
+      // Storage full or the studio gone: the next beat tries again.
+    }
+  };
+  const timer = setInterval(() => { void tick(); }, BEAT_MS);
+  void tick();
 
   const dispose = () => {
     if (closed) return;
-    closed = true; live = false; dirty = false;
+    closed = true; live = false; hostDirty = false; pendingRecovery = false;
+    clearInterval(timer);
     stopTheme(); stopDirty();
     conn?.dispose();
     container.remove();
   };
   const finish = async () => {
-    if (dirty && !await platform.confirmDiscard(DISCARD)) return false;
+    if (dirty() && !await platform.confirmDiscard(DISCARD)) return false;
     // The window may have closed while the question was open.
     if (closed) return true;
+    const { path, name, base, format } = saver.state;
     dispose();
-    const { path, name, base } = saver.state;
-    o.onExit({ path, name, bytes: base });
+    void dropDrafts();
+    // HWP 3 stays HWP 3 until it is saved under another name.
+    o.onExit({ path, name, bytes: base, format: path === o.path ? o.format : format });
     return true;
   };
   /** The leave in progress: a second 편집 끝내기 while its question is open gets the same answer. */
@@ -186,6 +253,7 @@ export async function enterEdit(root: HTMLElement, o: EditOptions): Promise<Edit
     } finally {
       saving = false;
       container.removeAttribute("inert");
+      if (saver.state.path !== o.path) hwp3?.remove();
       if (!closed) conn?.frame.focus();
     }
   };
@@ -218,16 +286,17 @@ export async function enterEdit(root: HTMLElement, o: EditOptions): Promise<Edit
     if (frame) Object.assign(frame.style, { flex: "1", minHeight: "0", width: "100%", border: "0", display: "block" });
     conn = await connecting;
     const { rpc } = conn;
-    const copy = o.bytes.slice();
+    // A recovered draft opens in place of the file; the saver still writes over the file's bytes.
+    const copy = o.recover ? new Uint8Array(o.recover.record.data.slice(0)) : o.bytes.slice();
     await within((async () => {
       await rpc.call("ready");
       await rpc.call("loadFile", { data: copy, fileName: o.name, skipUnsavedGuard: true, suppressDialogs: true }, [copy.buffer]);
     })(), ENTRY_TIMEOUT_MS);
     stopTheme = watchTheme(document.documentElement, conn.host, currentMode);
-    dirty = conn.host.isDirty();
+    hostDirty = conn.host.isDirty();
     stopDirty = conn.host.onDirtyChanged(d => {
       if (closed) return;
-      dirty = d;
+      hostDirty = d;
       title();
     });
   } catch (e) {
@@ -236,5 +305,6 @@ export async function enterEdit(root: HTMLElement, o: EditOptions): Promise<Edit
   }
   live = true;
   title();
-  return { get dirty() { return dirty; }, leave, dispose };
+  void tick();
+  return { get dirty() { return dirty(); }, leave, dispose, discardDrafts: dropDrafts };
 }

@@ -55,6 +55,11 @@ export const HWP_FILE_TYPE = "한글 문서";
 export const HWP_EDIT_CLOSED = "편집 화면이 닫혔습니다.";
 /** Why the editor's save and finish commands wait. */
 export const HWP_SAVING = "저장하는 중입니다";
+/** A draft edit mode left unsaved: the read view's banner and the question before 편집. */
+export const HWP_DRAFT_FOUND = (time: string, changed: boolean) =>
+  `저장하지 않은 편집 내용이 있습니다(${time}).${changed ? " 그 뒤 파일이 바뀌었습니다." : ""}`;
+export const HWP_RECOVER = "복구";
+export const HWP_DISCARD_EDIT = "버리고 편집";
 
 /** An error as a sentence: its message, without the "Error: " prefix String(e) adds. */
 export function errorMessage(e: unknown): string {
