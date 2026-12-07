@@ -1,6 +1,7 @@
-// HWP 2024 keys in the studio frame (design spec §5, 새 단축키). One window capture listener runs
-// before the studio's document listeners and its text input, so a key taken here never reaches the
-// studio. Keys go by e.code: with the Korean IME on, e.key is a jamo or "Process".
+// HWP 2024 keys in the studio frame (design spec §5, 새 단축키). Window capture listeners run
+// before the studio's document listeners and its text input, so a key taken here (and the IME's
+// composition of it) never reaches the studio. Keys go by e.code: with the Korean IME on, e.key is a
+// jamo or "Process".
 import { HWP_CAPTION } from "../../../ui/strings";
 import type { AutomationLike, EditorContextLike, VaHostHandler } from "./contract";
 
@@ -62,6 +63,54 @@ const EDIT_INPUT = "문서 편집 입력";
 /** A save pressed mid-composition waits for compositionend, or this long when that never comes. */
 const COMPOSE_WAIT_MS = 500;
 const DIALOG = { allowDialog: true };
+/** Hangul compatibility jamo (ㄱ to ㆎ): e.key of a letter pressed in Hangul mode. */
+const JAMO = /^[ㄱ-ㆎ]$/;
+const IME_EVENTS = ["compositionstart", "compositionupdate", "beforeinput", "input"];
+
+/**
+ * The Hangul IME composes a key it owns even when its keydown is prevented, so a key taken here
+ * would still leave its jamo in the document or a dialog's field. Armed by such a key, this takes
+ * the one composition that follows it (and an input that repeats its text after it ends). It mirrors
+ * the studio's CellBlockLetterImeGuard (command/contextual-shortcut.ts), which does this for its own
+ * cell keys only.
+ */
+class ImeFollowupGuard {
+  private state: "idle" | "armed" | "composition" = "idle";
+  private ghostText = "";
+
+  arm(e: KeyboardEvent): void {
+    const imeOwned = e.key === "Process" || e.isComposing || e.keyCode === 229 || JAMO.test(e.key);
+    this.state = imeOwned ? "armed" : "idle";
+    this.ghostText = "";
+  }
+
+  /** True when the event belongs to the taken key; `text` is the studio input's value. */
+  consume(type: string, text: string): boolean {
+    // These come inside a composition and do not move it on.
+    if (type === "compositionupdate" || type === "beforeinput") return this.state !== "idle";
+    if (this.state === "idle") {
+      if (type === "input" && this.ghostText && text === this.ghostText) {
+        this.ghostText = "";
+        return true;
+      }
+      if (type === "input") this.ghostText = "";
+      return false;
+    }
+    if (this.state === "armed") {
+      this.state = type === "compositionstart" ? "composition" : "idle";
+      if (type === "compositionend" && text) this.ghostText = text;
+      return true;
+    }
+    if (text) this.ghostText = text;
+    if (type === "compositionend") this.state = "idle";
+    return true;
+  }
+
+  reset(): void {
+    this.state = "idle";
+    this.ghostText = "";
+  }
+}
 
 /** The table or picture caption command for what is selected, or null with neither. */
 export function captionCommand(ctx: EditorContextLike): "table:caption-toggle" | "insert:caption-toggle" | null {
@@ -120,6 +169,13 @@ export function installKeys(
   let altV: ReturnType<typeof setTimeout> | undefined;
   /** Ctrl+N was pressed and the next key decides. */
   let chord = false;
+  /**
+   * Armed only where a taken key can start a composition: the chord's second key and the key after
+   * Alt+V. A Ctrl or Alt key starts none; its 229 means the user's own syllable is ending, and that
+   * compositionend is the studio's (RF1).
+   */
+  const guard = new ImeFollowupGuard();
+  const studioInput = () => win.document.querySelector<HTMLTextAreaElement>(`[aria-label="${EDIT_INPUT}"]`);
 
   const run = (id: string) => {
     if (automation.isEnabled(id)) automation.execute(id, undefined, DIALOG);
@@ -164,8 +220,11 @@ export function installKeys(
     if (reloadsOrNavigates(e)) e.preventDefault();
     if (MODIFIERS.has(e.code)) return;
     composing = e.isComposing || e.keyCode === 229;
+    // A composition the last taken key started ends with the next key; this one re-arms if taken.
+    guard.reset();
 
     if (altV !== undefined) {
+      guard.arm(e);
       consume(e);
       if (e.repeat) return;
       endAltV();
@@ -176,12 +235,15 @@ export function installKeys(
 
     if (chord) {
       if (e.repeat) {
+        guard.arm(e);
         consume(e);
         return;
       }
       chord = false;
       const id = e.shiftKey || e.altKey || e.metaKey ? undefined : CHORD_KEYS.get(e.code);
       if (id && automation.isEnabled(id)) {
+        // Before the command: a dialog taking the focus can end the composition at once.
+        guard.arm(e);
         consume(e);
         automation.execute(id, undefined, DIALOG);
         return;
@@ -232,19 +294,32 @@ export function installKeys(
     }
   };
 
-  const onCompositionEnd = () => {
+  /** Keeps the taken key's composition from every listener after this one, and empties the studio's input. */
+  const onImeEvent = (e: Event) => {
+    const field = studioInput();
+    if (!guard.consume(e.type, e.type === "compositionstart" ? "" : (field?.value ?? ""))) return;
+    e.stopImmediatePropagation();
+    if (e.cancelable) e.preventDefault();
+    if (field) field.value = "";
+  };
+
+  const onCompositionEnd = (e: Event) => {
     composing = false;
     // After the studio's own compositionend (on its text input) has recorded the syllable.
     if (pending) flushAfter(0);
+    onImeEvent(e);
   };
 
   win.addEventListener("keydown", onKeyDown, true);
   win.addEventListener("compositionend", onCompositionEnd, true);
+  for (const type of IME_EVENTS) win.addEventListener(type, onImeEvent, true);
   return () => {
     win.removeEventListener("keydown", onKeyDown, true);
     win.removeEventListener("compositionend", onCompositionEnd, true);
+    for (const type of IME_EVENTS) win.removeEventListener(type, onImeEvent, true);
     cancelPending();
     endAltV();
     chord = false;
+    guard.reset();
   };
 }

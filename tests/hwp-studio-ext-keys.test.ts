@@ -391,7 +391,138 @@ test.each(["modal", "input", "textarea", "select", "editable"])(
   },
 );
 
+// --- The composition after a taken Hangul key ---
+
+/** What the studio's text input hears of a composition, in the order the IME sends it. */
+const IME_EVENTS = ["compositionstart", "beforeinput", "compositionupdate", "input", "compositionend"];
+
+/** The studio's composition listeners on its text input (added after keys.ts, as in the frame): what they see. */
+function studioSees(): string[] {
+  const seen: string[] = [];
+  for (const type of IME_EVENTS) input.addEventListener(type, (e) => seen.push(e.type));
+  return seen;
+}
+
+/** The Hangul IME's composition of one jamo, which comes after a key it owns even when its keydown was prevented. */
+function compose(text: string): void {
+  const fire = (e: Event) => input.dispatchEvent(e);
+  fire(new Event("compositionstart", { bubbles: true }));
+  fire(new InputEvent("beforeinput", { bubbles: true, data: text, inputType: "insertCompositionText" }));
+  fire(new Event("compositionupdate", { bubbles: true }));
+  input.value = text;
+  fire(new InputEvent("input", { bubbles: true, data: text, inputType: "insertCompositionText" }));
+  fire(new Event("compositionend", { bubbles: true }));
+}
+
+test.each([
+  { key: "Process", keyCode: 229 },
+  { key: "ㅜ" },
+])("Ctrl+N, then N in Hangul mode (%o) adds the footnote once and its jamo never reaches the studio", (ime) => {
+  const seen = studioSees();
+  const late: string[] = [];
+  const onLate = (e: Event) => late.push(e.type);
+  for (const type of IME_EVENTS) window.addEventListener(type, onLate, true);
+  ctrlN();
+  const n = press({ code: "KeyN", ...ime });
+  compose("ㅜ");
+  for (const type of IME_EVENTS) window.removeEventListener(type, onLate, true);
+  expect(n.defaultPrevented).toBe(true);
+  expect(ids()).toEqual(["insert:footnote"]);
+  expect(seen).toEqual([]);
+  expect(late).toEqual([]);
+  expect(input.value).toBe("");
+});
+
+test.each([
+  ["KeyT", "view:border-transparent"],
+  ["KeyM", "ext:va-save-as"],
+])("Alt+V, then %s in Hangul mode runs %s once and its jamo never reaches the studio", (code, id) => {
+  const seen = studioSees();
+  altV();
+  press({ code, key: "Process", keyCode: 229 });
+  compose("ㅅ");
+  vi.runAllTimers();
+  expect(ids()).toEqual([id]);
+  expect(seen).toEqual([]);
+  expect(input.value).toBe("");
+});
+
+test("an input that repeats the taken composition's text after its end is taken once", () => {
+  const seen = studioSees();
+  ctrlN();
+  press({ code: "KeyT", key: "Process", keyCode: 229 });
+  input.dispatchEvent(new Event("compositionstart", { bubbles: true }));
+  input.value = "ㅅ";
+  input.dispatchEvent(new Event("compositionend", { bubbles: true }));
+  expect(input.value).toBe("");
+  const trailing = () => {
+    input.value = "ㅅ";
+    input.dispatchEvent(new InputEvent("input", { bubbles: true, data: "ㅅ" }));
+  };
+  trailing();
+  expect(seen).toEqual([]);
+  expect(input.value).toBe("");
+  trailing();
+  expect(seen).toEqual(["input"]);
+  expect(input.value).toBe("ㅅ");
+});
+
+test("after the taken key's composition ends, the next one reaches the studio untouched", () => {
+  const seen = studioSees();
+  ctrlN();
+  press({ code: "KeyT", key: "Process", keyCode: 229 });
+  compose("ㅅ");
+  compose("가");
+  expect(seen).toEqual(IME_EVENTS);
+  expect(input.value).toBe("가");
+});
+
+test.each([
+  { code: "KeyA", key: "a" },
+  { code: "KeyA", key: "Process", keyCode: 229 },
+] as Press[])("a new key %o that is not taken ends the guard before its composition", (next) => {
+  const seen = studioSees();
+  ctrlN();
+  press({ code: "KeyT", key: "Process", keyCode: 229 }); // its composition never came
+  expect(press(next).defaultPrevented).toBe(false);
+  compose("ㅁ");
+  expect(seen).toEqual(IME_EVENTS);
+  expect(input.value).toBe("ㅁ");
+});
+
+test("a Hangul key that is not taken leaves its composition to the studio", () => {
+  const seen = studioSees();
+  expect(press({ code: "KeyA", key: "Process", keyCode: 229 }).defaultPrevented).toBe(false);
+  compose("ㅁ");
+  automation.enabled["table:split"] = false;
+  ctrlN();
+  expect(press({ code: "KeyA", key: "Process", keyCode: 229 }).defaultPrevented).toBe(false);
+  compose("ㅁ");
+  expect(seen).toEqual([...IME_EVENTS, ...IME_EVENTS]);
+  expect(input.value).toBe("ㅁ");
+});
+
+test("a save taken mid-composition leaves that composition's end to the studio", () => {
+  const seen = studioSees();
+  press({ code: "KeyS", key: "Process", ctrlKey: true, keyCode: 229 });
+  input.value = "가";
+  input.dispatchEvent(new Event("compositionend", { bubbles: true }));
+  expect(seen).toEqual(["compositionend"]);
+  expect(input.value).toBe("가");
+  vi.runAllTimers();
+  expect(ids()).toEqual(["ext:va-save"]);
+});
+
 // --- Dispose ---
+
+test("the returned function also stops guarding a taken key's composition", () => {
+  const seen = studioSees();
+  ctrlN();
+  press({ code: "KeyT", key: "Process", keyCode: 229 });
+  dispose();
+  compose("ㅅ");
+  expect(seen).toEqual(IME_EVENTS);
+});
 
 test("the returned function gives the keys back and drops what was waiting", () => {
   press({ code: "KeyS", key: "Process", ctrlKey: true, isComposing: true });
