@@ -89,7 +89,12 @@ export function followHyperlinkClick(self: any, e: MouseEvent): void {
         if (!opened) { showToast({ message: '팝업이 차단되었습니다. 이 사이트의 팝업을 허용해 주세요.' }); return false; }
         opened.opener = null; opened.location.replace(url.href); return true;
       },
-      mail: uri => { window.location.assign(uri); return true; },
+      mail: uri => {
+        // 문서 창을 메일 주소로 이동하면 미저장 확인창이 뜨고 편집 화면을 떠날 수 있다. 새 창 경로로 넘긴다.
+        const opened = window.open('about:blank', '_blank');
+        if (!opened) { showToast({ message: '팝업이 차단되었습니다. 이 사이트의 팝업을 허용해 주세요.' }); return false; }
+        opened.opener = null; opened.location.replace(uri); return true;
+      },
       browserFallback: showLinkDestinationDialog,
     });
     void Promise.resolve(followed).then(handled => {

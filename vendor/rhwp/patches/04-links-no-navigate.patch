@@ -1,0 +1,36 @@
+diff --git a/vendor/rhwp/rhwp-studio/src/engine/input-handler-hyperlink.ts b/vendor/rhwp/rhwp-studio/src/engine/input-handler-hyperlink.ts
+index d8970e5..d270abb 100644
+--- a/vendor/rhwp/rhwp-studio/src/engine/input-handler-hyperlink.ts
++++ b/vendor/rhwp/rhwp-studio/src/engine/input-handler-hyperlink.ts
+@@ -89,7 +89,12 @@ export function followHyperlinkClick(self: any, e: MouseEvent): void {
+         if (!opened) { showToast({ message: '팝업이 차단되었습니다. 이 사이트의 팝업을 허용해 주세요.' }); return false; }
+         opened.opener = null; opened.location.replace(url.href); return true;
+       },
+-      mail: uri => { window.location.assign(uri); return true; },
++      mail: uri => {
++        // 문서 창을 메일 주소로 이동하면 미저장 확인창이 뜨고 편집 화면을 떠날 수 있다. 새 창 경로로 넘긴다.
++        const opened = window.open('about:blank', '_blank');
++        if (!opened) { showToast({ message: '팝업이 차단되었습니다. 이 사이트의 팝업을 허용해 주세요.' }); return false; }
++        opened.opener = null; opened.location.replace(uri); return true;
++      },
+       browserFallback: showLinkDestinationDialog,
+     });
+     void Promise.resolve(followed).then(handled => {
+diff --git a/vendor/rhwp/rhwp-studio/src/ui/link-destination-dialog.ts b/vendor/rhwp/rhwp-studio/src/ui/link-destination-dialog.ts
+index c223dea..8f2c5e1 100644
+--- a/vendor/rhwp/rhwp-studio/src/ui/link-destination-dialog.ts
++++ b/vendor/rhwp/rhwp-studio/src/ui/link-destination-dialog.ts
+@@ -16,8 +16,11 @@ class LinkDestinationDialog extends ModalDialog {
+     body.append(help, uri, copy); return body;
+   }
+   protected onConfirm(): boolean {
+-    if (this.target.kind === 'registeredApplication') window.location.assign(this.target.uri);
+-    else document.getElementById('file-input')?.click();
++    if (this.target.kind === 'registeredApplication') {
++      // 문서 창을 이동하지 않는다(미저장 확인창·편집 화면 이탈). 새 창 경로로 넘긴다.
++      const opened = window.open('about:blank', '_blank');
++      if (opened) { opened.opener = null; opened.location.replace(this.target.uri); }
++    } else document.getElementById('file-input')?.click();
+     return true;
+   }
+   override show(): void {

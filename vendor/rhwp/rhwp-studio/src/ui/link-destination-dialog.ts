@@ -16,8 +16,11 @@ class LinkDestinationDialog extends ModalDialog {
     body.append(help, uri, copy); return body;
   }
   protected onConfirm(): boolean {
-    if (this.target.kind === 'registeredApplication') window.location.assign(this.target.uri);
-    else document.getElementById('file-input')?.click();
+    if (this.target.kind === 'registeredApplication') {
+      // 문서 창을 이동하지 않는다(미저장 확인창·편집 화면 이탈). 새 창 경로로 넘긴다.
+      const opened = window.open('about:blank', '_blank');
+      if (opened) { opened.opener = null; opened.location.replace(this.target.uri); }
+    } else document.getElementById('file-input')?.click();
     return true;
   }
   override show(): void {
