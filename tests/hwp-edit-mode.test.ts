@@ -368,6 +368,28 @@ test("links the studio hands over open outside only when they are web or mail li
   expect(state.opened).toEqual(["https://a.example/"]);
 });
 
+test("app keys the studio hands over reach the app window's own shortcuts while the document is open", async () => {
+  await edit();
+  const seen: KeyboardEvent[] = [];
+  const listen = (e: Event) => { seen.push(e as KeyboardEvent); };
+  window.addEventListener("keydown", listen, true);
+  try {
+    const studioHandler = handler();
+    studioHandler.appKey({ code: "KeyO", key: "O", ctrlKey: true, shiftKey: true, altKey: false, metaKey: false });
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toMatchObject({
+      type: "keydown", code: "KeyO", key: "O", ctrlKey: true, shiftKey: true, altKey: false, metaKey: false,
+      bubbles: true, cancelable: true,
+    });
+    studioHandler.run("finish");
+    await settle();
+    studioHandler.appKey({ code: "F11", key: "F11", ctrlKey: false, shiftKey: false, altKey: false, metaKey: false });
+    expect(seen).toHaveLength(1);
+  } finally {
+    window.removeEventListener("keydown", listen, true);
+  }
+});
+
 /** A promise the test settles. */
 function deferred() {
   let resolve!: () => void;

@@ -273,7 +273,11 @@ export async function enterEdit(root: HTMLElement, o: EditOptions): Promise<Edit
       else if (c === "open-backups") void openBackups();
       else if (c === "finish") leave().catch(failed);
     },
-    appKey() {},
+    // The app's own keys (F11, Ctrl+,, Ctrl+Shift+O) go to this window, where src/main.ts handles them.
+    appKey(init) {
+      if (!live) return;
+      window.dispatchEvent(new KeyboardEvent("keydown", { ...init, bubbles: true, cancelable: true }));
+    },
     openExternal: href => openExternalLink(href),
     disabledReason: c => saving && WAIT_FOR_SAVE.includes(c) ? HWP_SAVING : null,
   };

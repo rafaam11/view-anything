@@ -4,6 +4,7 @@ import { fileCommandOf, VA_EXT_MARKER, type VaHostHandler } from "../src/office/
 import { installHost } from "../src/office/hwp/studio-ext/host";
 import { installVa } from "../src/office/hwp/studio-ext/index";
 import { installLinkShim } from "../src/office/hwp/studio-ext/links";
+import { HWP_CAPTION } from "../src/ui/strings";
 import { fakeDeps } from "./studio-fakes";
 
 type StudioGlobal = { rhwpStudio?: { host?: unknown } };
@@ -190,4 +191,22 @@ test("installVa marks the document and sends links to the host handler", () => {
   window.open("about:blank")?.location.replace("https://b.example/");
   expect(handler.openExternal).toHaveBeenCalledTimes(1);
   expect(handler.openExternal).toHaveBeenCalledWith("https://b.example/");
+});
+
+test("installVa adds 캡션 넣기 and the HWP 2024 keys, which reach the host handler", () => {
+  const deps = fakeDeps({ inTable: true });
+  installVa(deps);
+  expect(deps.automation.label("ext:va-caption")).toBe(HWP_CAPTION);
+
+  const host = (window as StudioGlobal).rhwpStudio?.host as ReturnType<typeof installHost>;
+  const handler = fakeHandler();
+  host.setHostHandler(handler);
+  const press = (init: KeyboardEventInit) => document.body.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init }));
+  press({ code: "KeyS", key: "s", ctrlKey: true });
+  expect(handler.run).toHaveBeenCalledWith("save");
+  press({ code: "F11", key: "F11" });
+  expect(handler.appKey).toHaveBeenCalledWith({ code: "F11", key: "F11", ctrlKey: false, shiftKey: false, altKey: false, metaKey: false });
+  press({ code: "KeyN", key: "n", ctrlKey: true });
+  press({ code: "KeyC", key: "c" });
+  expect(deps.automation.calls.map((c) => c[0])).toEqual(["ext:va-save", "ext:va-caption", "table:caption-toggle"]);
 });

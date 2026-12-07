@@ -4,6 +4,7 @@
 // studio only through the deps it is given.
 import { VA_EXT_MARKER, type VaDeps } from "./contract";
 import { installHost } from "./host";
+import { installKeys, registerCaption } from "./keys";
 import { installLinkShim } from "./links";
 
 /** Called once by the studio's main.ts at startup (vendor patch 03). */
@@ -11,4 +12,6 @@ export function installVa(deps: VaDeps): void {
   document.documentElement.dataset.vaExt = VA_EXT_MARKER;
   const host = installHost(deps);
   installLinkShim(window, (href) => host.handler()?.openExternal(href));
+  registerCaption(deps.automation);
+  installKeys(window, { automation: deps.automation, handler: () => host.handler() });
 }
