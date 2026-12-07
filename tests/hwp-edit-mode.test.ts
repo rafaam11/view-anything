@@ -1,0 +1,337 @@
+// @vitest-environment happy-dom
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import type { FromWorker, ToWorker } from "../src/office/hwp/protocol";
+import type { VaHostHandler } from "../src/office/hwp/studio-ext/contract";
+
+const state = vi.hoisted(() => ({
+  bytes: new Uint8Array(),
+  size: -1,
+  alerts: [] as string[],
+  titles: [] as string[],
+  asked: [] as [string, string | undefined][],
+  answer: true,
+  opened: [] as string[],
+  close: null as null | (() => Promise<boolean>),
+}));
+vi.mock("../src/platform", () => ({ platform: {
+  fileSize: async () => state.size >= 0 ? state.size : state.bytes.length,
+  readFileRaw: async () => state.bytes.slice().buffer,
+  openExternal: async (url: string) => { state.opened.push(url); },
+  alert: async (message: string) => { state.alerts.push(message); },
+  copyText: async () => {},
+  setWindowTitle: async (title: string) => { state.titles.push(title); },
+  confirmDiscard: async (text: string, label?: string) => { state.asked.push([text, label]); return state.answer; },
+  onCloseRequested: async (allow: () => Promise<boolean>) => { state.close = allow; },
+} }));
+vi.mock("@rhwp/core/rhwp_bg.wasm?url", () => ({ default: "/assets/rhwp_bg-T.wasm" }));
+
+/** Stands in for the studio: the frame, the request port and the host the app extension leaves. */
+const studio = vi.hoisted(() => {
+  class FakeHost {
+    dirty = false;
+    readonly listeners = new Set<(dirty: boolean) => void>();
+    current: unknown = null;
+    isDirty() { return this.dirty; }
+    onDirtyChanged(l: (dirty: boolean) => void) { this.listeners.add(l); return () => { this.listeners.delete(l); }; }
+    setThemeMode() {}
+    setHostHandler(h: unknown) { this.current = h; }
+    handler() { return this.current; }
+    /** What the studio does when the document changes or is saved. */
+    set(dirty: boolean) { this.dirty = dirty; for (const l of [...this.listeners]) l(dirty); }
+  }
+  const loaded = (method: string): Promise<unknown> => Promise.resolve(method === "loadFile" ? { pageCount: 1 } : true);
+  return {
+    FakeHost,
+    loaded,
+    log: [] as string[],
+    hosts: [] as FakeHost[],
+    fail: null as null | "timeout" | "load",
+    answer: loaded,
+    calls: [] as { method: string; params: unknown; transfer: Transferable[] | undefined }[],
+    wasmUrl: "",
+    disposed: 0,
+  };
+});
+vi.mock("../src/office/hwp/edit/studio-host", async importOriginal => {
+  const real = await importOriginal<typeof import("../src/office/hwp/edit/studio-host")>();
+  return {
+    ...real,
+    seedStudioTheme: (_storage: Storage, mode: string) => { studio.log.push(`seed:${mode}`); },
+    watchTheme: () => { studio.log.push("watchTheme"); return () => { studio.log.push("unwatchTheme"); }; },
+    connectStudio: async (container: HTMLElement, o: { wasmUrl: string; handler: unknown }) => {
+      studio.log.push("connect");
+      studio.wasmUrl = o.wasmUrl;
+      const frame = document.createElement("iframe");
+      frame.setAttribute("srcdoc", ""); // an empty page: happy-dom loads no URL into a frame
+      container.append(frame);
+      // Unlike the real client the frame stays: taking the edit area out is the caller's job.
+      if (studio.fail === "timeout") throw new real.StudioConnectError("timeout", "no answer in 10000 ms");
+      if (studio.fail === "load") throw new real.StudioConnectError("load", "the studio page failed to load");
+      const host = new studio.FakeHost();
+      studio.hosts.push(host);
+      host.setHostHandler(o.handler);
+      const rpc = {
+        call(method: string, params?: unknown, transfer?: Transferable[]) {
+          studio.log.push(method);
+          studio.calls.push({ method, params, transfer });
+          return studio.answer(method);
+        },
+      };
+      return { frame, rpc, host, dispose: () => { studio.disposed++; host.setHostHandler(null); frame.remove(); } };
+    },
+  };
+});
+
+import { EDIT_MAX_BYTES, ENTRY_TIMEOUT_MS, enterEdit } from "../src/office/hwp/edit/edit-mode";
+import { StudioConnectError } from "../src/office/hwp/edit/studio-host";
+import viewer from "../src/office/hwp/viewer";
+import { approveUpdateUnload, lockUpdateInput, updateDirty } from "../src/update/guard";
+import { DISCARD, DISCARD_CLOSE, HWP_EDIT_FAILED, HWP_HWP3_SAVE_AS } from "../src/ui/strings";
+
+const SAMPLE = new Uint8Array(readFileSync(resolve(__dirname, "fixtures/hwp/sample.hwpx")));
+const A4 = { width: 793.7, height: 1122.5 };
+
+class FakeWorker {
+  static all: FakeWorker[] = [];
+  static reply: FromWorker = { type: "opened", format: "hwpx", pages: [A4] };
+  onmessage: ((e: MessageEvent<FromWorker>) => void) | null = null;
+  onerror: ((e: ErrorEvent) => void) | null = null;
+  sent: ToWorker[] = [];
+  terminated = false;
+  constructor() { FakeWorker.all.push(this); }
+  postMessage(message: ToWorker) {
+    this.sent.push(message);
+    if (message.type === "open") queueMicrotask(() => this.onmessage?.({ data: FakeWorker.reply } as MessageEvent<FromWorker>));
+  }
+  terminate() { this.terminated = true; }
+  /** The document this worker was asked to open. */
+  get document() {
+    const open = this.sent.find(m => m.type === "open");
+    return open?.type === "open" ? new Uint8Array(open.bytes) : null;
+  }
+}
+vi.stubGlobal("Worker", FakeWorker);
+
+const settle = () => new Promise<void>(r => setTimeout(r, 0));
+const host = () => studio.hosts[studio.hosts.length - 1];
+const handler = () => host().current as VaHostHandler;
+
+async function open(file = "sample.hwpx", bytes = SAMPLE) {
+  state.bytes = bytes;
+  const el = document.createElement("div"); el.id = "app"; document.body.append(el);
+  await viewer.mount(el, `C:\\docs\\${file}`);
+  const button = el.querySelector<HTMLButtonElement>(".va-viewer-controls button")!;
+  const bar = el.querySelector<HTMLElement>("header")!;
+  return { el, button, bar };
+}
+
+/** Clicks 편집 and waits until the document is in the studio. */
+async function edit(file = "sample.hwpx", bytes = SAMPLE) {
+  const opened = await open(file, bytes);
+  opened.button.click();
+  await vi.waitFor(() => { expect(state.titles).toContain(file); });
+  await settle();
+  return { ...opened, frame: opened.el.querySelector("iframe")! };
+}
+
+beforeEach(() => {
+  Object.assign(state, { size: -1, alerts: [], titles: [], asked: [], answer: true, opened: [], close: null });
+  Object.assign(studio, { log: [], fail: null, answer: studio.loaded, calls: [], wasmUrl: "", disposed: 0 });
+  FakeWorker.all = [];
+  FakeWorker.reply = { type: "opened", format: "hwpx", pages: [A4] };
+  localStorage.clear();
+  document.body.replaceChildren();
+});
+afterEach(() => {
+  vi.useRealTimers();
+  lockUpdateInput(false);
+  approveUpdateUnload(false);
+  // Sessions a test left open are clean again, so their window guards stay quiet in later tests.
+  for (const h of studio.hosts) h.set(false);
+});
+
+test("the edit button sits where the document bar keeps its toggle", async () => {
+  const { button } = await open();
+  expect(button.textContent).toBe("편집");
+  expect(button.title).toBe("편집 모드");
+  expect(button.className).toBe("va-btn");
+  expect(button.disabled).toBe(false);
+});
+
+test("documents the viewer refuses get no edit button", async () => {
+  const el = document.createElement("div"); document.body.append(el);
+  state.bytes = SAMPLE;
+  for (const reply of [
+    { type: "failed", code: "password", detail: "" },
+    { type: "failed", code: "drm", detail: "" },
+    { type: "failed", code: "corrupt", detail: "" },
+  ] as FromWorker[]) {
+    FakeWorker.reply = reply;
+    await expect(viewer.mount(el, "C:\\docs\\locked.hwpx")).rejects.toThrow();
+    expect(el.querySelector("button")).toBeNull();
+  }
+  state.size = EDIT_MAX_BYTES + 1;
+  await expect(viewer.mount(el, "C:\\docs\\big.hwpx")).rejects.toThrow();
+  expect(el.querySelector("button")).toBeNull();
+});
+
+test("edit mode refuses a document over its limit before it makes a frame", async () => {
+  const root = document.createElement("div"); document.body.append(root);
+  const bytes = { byteLength: EDIT_MAX_BYTES + 1 } as Uint8Array;
+  await expect(enterEdit(root, { path: "C:\\big.hwpx", name: "big.hwpx", bytes, format: "hwpx", onExit() {} })).rejects.toThrow();
+  expect(studio.log).toEqual([]);
+  expect(root.children).toHaveLength(0);
+});
+
+test("entering edit mode hands the studio a copy of the document and hides the document bar", async () => {
+  const { el, bar, frame } = await edit();
+  expect(studio.log).toEqual(["seed:system", "connect", "ready", "loadFile", "watchTheme"]);
+  expect(studio.wasmUrl).toBe("/assets/rhwp_bg-T.wasm");
+  const load = studio.calls.find(c => c.method === "loadFile")!;
+  const params = load.params as { data: Uint8Array };
+  expect(params).toEqual({ data: params.data, fileName: "sample.hwpx", skipUnsavedGuard: true, suppressDialogs: true });
+  expect(params.data).toBeInstanceOf(Uint8Array);
+  expect(params.data).toEqual(SAMPLE);
+  expect(load.transfer).toEqual([params.data.buffer]);
+  expect(bar.hidden).toBe(true);
+  expect(el.querySelector(".hwp-pages")).toBeNull();
+  expect(FakeWorker.all[0].terminated).toBe(true);
+  expect(frame.isConnected).toBe(true);
+  expect(el.contains(frame)).toBe(true);
+  expect(state.titles.at(-1)).toBe("sample.hwpx");
+});
+
+test.each([["timeout", "no answer in 10000 ms"], ["load", "the studio page failed to load"]] as const)(
+  "a studio that fails to connect (%s) gives the read view back with the same bytes",
+  async (reason, detail) => {
+    studio.fail = reason;
+    const { el, button, bar } = await open();
+    button.click();
+    await vi.waitFor(() => { expect(el.querySelector(".hwp-pages")).not.toBeNull(); });
+    expect(state.alerts).toEqual([`${HWP_EDIT_FAILED} ${detail}`]);
+    expect(el.querySelector("iframe")).toBeNull();
+    expect(el.querySelector(".hwp-edit")).toBeNull();
+    expect(FakeWorker.all).toHaveLength(2);
+    expect(FakeWorker.all[1].document).toEqual(SAMPLE);
+    expect(bar.hidden).toBe(false);
+  },
+);
+
+test("a studio that never opens the document is given up on, like one that never connects", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  studio.answer = () => new Promise(() => {});
+  const root = document.createElement("div"); document.body.append(root);
+  const exits: unknown[] = [];
+  const failed = enterEdit(root, { path: "C:\\a.hwpx", name: "a.hwpx", bytes: SAMPLE, format: "hwpx", onExit: next => exits.push(next) })
+    .then(() => null, (e: unknown) => e);
+  await vi.advanceTimersByTimeAsync(0);
+  handler().run("finish"); // not loaded yet: nothing to finish
+  await vi.advanceTimersByTimeAsync(ENTRY_TIMEOUT_MS);
+  const error = await failed;
+  expect(error).toBeInstanceOf(StudioConnectError);
+  expect((error as StudioConnectError).reason).toBe("timeout");
+  expect(studio.disposed).toBe(1);
+  expect(root.querySelector("iframe")).toBeNull();
+  expect(exits).toEqual([]);
+});
+
+test("the window title marks unsaved changes", async () => {
+  await edit();
+  host().set(true);
+  expect(state.titles.at(-1)).toBe("● sample.hwpx");
+  host().set(false);
+  expect(state.titles.at(-1)).toBe("sample.hwpx");
+});
+
+test("an update locks the editor with the rest of the window and sees its changes", async () => {
+  const { frame } = await edit();
+  expect(updateDirty()).toBe(false);
+  host().set(true);
+  expect(updateDirty()).toBe(true);
+  lockUpdateInput(true);
+  expect(frame.closest("[inert]")).not.toBeNull();
+});
+
+test("closing with unsaved changes asks first, and takes the editor out before the window goes", async () => {
+  const { frame } = await edit();
+  expect(state.close).not.toBeNull();
+  host().set(true);
+  state.answer = false;
+  expect(await state.close!()).toBe(false);
+  expect(state.asked).toEqual([[DISCARD_CLOSE, "닫기"]]);
+  expect(frame.isConnected).toBe(true);
+  state.answer = true;
+  expect(await state.close!()).toBe(true);
+  expect(frame.isConnected).toBe(false);
+  expect(studio.disposed).toBe(1);
+});
+
+test("closing a clean editor asks nothing", async () => {
+  const { frame } = await edit();
+  expect(await state.close!()).toBe(true);
+  expect(state.asked).toEqual([]);
+  expect(frame.isConnected).toBe(false);
+});
+
+test("leaving the page with unsaved changes is held unless an update approved it", async () => {
+  await edit();
+  const leave = () => {
+    const event = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+  expect(leave()).toBe(false);
+  host().set(true);
+  expect(leave()).toBe(true);
+  approveUpdateUnload(true);
+  expect(leave()).toBe(false);
+});
+
+test("an HWP 3 document says it can only be saved under another name", async () => {
+  const old = new Uint8Array(64); old.set(new TextEncoder().encode("HWP Document File"));
+  FakeWorker.reply = { type: "opened", format: "hwp", pages: [A4] };
+  const { el } = await edit("old.hwp", old);
+  const banner = el.querySelector<HTMLElement>(".hwp-edit .va-banner")!;
+  expect(banner.dataset.kind).toBe("warning");
+  expect(banner.textContent).toBe(HWP_HWP3_SAVE_AS);
+  expect(banner.hidden).toBe(false);
+});
+
+test("an HWPX document has no banner", async () => {
+  const { el } = await edit();
+  expect(el.querySelector(".hwp-edit .va-banner")).toBeNull();
+});
+
+test("links the studio hands over open outside only when they are web or mail links", async () => {
+  await edit();
+  handler().openExternal("https://a.example/");
+  handler().openExternal("javascript:alert(1)");
+  await settle();
+  expect(state.opened).toEqual(["https://a.example/"]);
+});
+
+test("편집 끝내기 goes back to the read view; unsaved changes are discarded only when confirmed", async () => {
+  const { el, bar, frame } = await edit();
+  handler().run("save"); // the other file commands come later
+  await settle();
+  expect(frame.isConnected).toBe(true);
+
+  host().set(true);
+  state.answer = false;
+  handler().run("finish");
+  await settle();
+  expect(state.asked).toEqual([[DISCARD, undefined]]);
+  expect(frame.isConnected).toBe(true);
+
+  state.answer = true;
+  handler().run("finish");
+  await vi.waitFor(() => { expect(el.querySelector(".hwp-pages")).not.toBeNull(); });
+  expect(frame.isConnected).toBe(false);
+  expect(el.querySelector(".hwp-edit")).toBeNull();
+  expect(bar.hidden).toBe(false);
+  expect(state.titles.at(-1)).toBe("sample.hwpx");
+  expect(FakeWorker.all.at(-1)!.document).toEqual(SAMPLE);
+  expect(updateDirty()).toBe(false);
+});

@@ -23,6 +23,13 @@ export const HWP_OPEN_BACKUPS = "백업 폴더 열기";
 export const HWP_FINISH = "편집 끝내기";
 /** The editor iframe's accessible name. */
 export const HWP_FRAME_TITLE = "한글 편집";
+/** The HWP viewer's button into the editor, and its tooltip. */
+export const HWP_EDIT = "편집";
+export const HWP_EDIT_TITLE = "편집 모드";
+/** The editor did not come up; the reason follows, and the read view comes back. */
+export const HWP_EDIT_FAILED = "편집 화면을 열지 못했습니다.";
+/** A warning banner over the editor for an HWP 3 document. */
+export const HWP_HWP3_SAVE_AS = "이전 형식(HWP 3) 문서는 다른 이름으로 저장만 할 수 있습니다.";
 
 /** An error as a sentence: its message, without the "Error: " prefix String(e) adds. */
 export function errorMessage(e: unknown): string {

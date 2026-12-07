@@ -152,15 +152,28 @@ test("the text viewer chunk loads highlight.js lazily, never inlined", () => {
   expect(checkManifest(m, (f: string) => (f === "assets/text-LLL.js" ? "hljs.registerLanguage(n, l)" : "export{}"))).toEqual([]);
 });
 
-/** The hwp viewer as Vite emits it: its worker is an asset of the chunk, not an import. */
-const hwpViewer = (imports: string[] = []) => ({
+/**
+ * The hwp viewer as Vite emits it: its worker is an asset of the chunk, not an import, and the edit
+ * mode is a chunk of its own that the viewer loads when asked.
+ */
+const hwpViewer = (imports: string[] = [], edit = true) => ({
   "src/office/hwp/viewer.ts": {
     file: "assets/viewer-NNN.js",
     src: "src/office/hwp/viewer.ts",
     isDynamicEntry: true,
     imports,
+    dynamicImports: edit ? ["src/office/hwp/edit/edit-mode.ts"] : [],
     assets: ["assets/engine.worker-OOO.js"],
   },
+  ...(edit
+    ? {
+        "src/office/hwp/edit/edit-mode.ts": {
+          file: "assets/edit-mode-QQQ.js",
+          src: "src/office/hwp/edit/edit-mode.ts",
+          isDynamicEntry: true,
+        },
+      }
+    : {}),
 });
 
 test("the hwp viewer reaches the engine only through its worker", () => {
@@ -169,6 +182,16 @@ test("the hwp viewer reaches the engine only through its worker", () => {
   expect(checkManifest(linked, () => "export{}").join("\n")).toMatch(/src\/office\/hwp\/viewer\.ts statically reaches _rhwp/);
   const inlined = (f: string) => (f === "assets/viewer-NNN.js" ? "e.__wbg_hwpdocument_free(t,0)" : "export{}");
   expect(checkManifest(manifest(hwpViewer()), inlined).join("\n")).toMatch(/src\/office\/hwp\/viewer\.ts.*__wbg_hwpdocument_free/);
+});
+
+test("the hwp viewer loads its edit mode lazily, and the edit chunk is built", () => {
+  const linked = manifest(hwpViewer(["src/office/hwp/edit/edit-mode.ts"]));
+  expect(checkManifest(linked, () => "export{}").join("\n")).toMatch(
+    /src\/office\/hwp\/viewer\.ts statically reaches src\/office\/hwp\/edit\/edit-mode\.ts/,
+  );
+  expect(checkManifest(manifest(hwpViewer([], false)), () => "export{}").join("\n")).toMatch(
+    /hwp edit chunk \(src\/office\/hwp\/edit\/edit-mode\.ts\) not found/,
+  );
 });
 
 test("the hwp engine stays out of the entry and md chunks", () => {

@@ -12,8 +12,11 @@ vi.mock("../src/platform", () => ({ platform: {
   openExternal: async (url: string) => { state.opened.push(url); },
   alert: async (message: string) => { state.alerts.push(message); },
   copyText: async (text: string) => { if (state.copyFails) throw new Error("클립보드를 열 수 없습니다"); state.copied.push(text); },
+  onCloseRequested: async () => {},
+  setWindowTitle: async () => {},
+  confirmDiscard: async () => true,
 } }));
-import viewer, { COPIED_ALL, COPY_EMPTY, COPY_STOPPED, ENGINE_STOPPED, failureMessage, PAGE_FAILED } from "../src/office/hwp/viewer";
+import viewer, { COPIED_ALL, COPY_EMPTY, COPY_STOPPED, ENGINE_STOPPED, failureMessage, PAGE_FAILED, readView } from "../src/office/hwp/viewer";
 
 const A4: PageSize = { width: 793.7, height: 1122.5 };
 const CFB = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1];
@@ -474,4 +477,37 @@ test("closing the window ends the worker", async () => {
   const { w } = await open();
   window.dispatchEvent(new Event("unload"));
   expect(w.terminated).toBe(true);
+});
+
+test("a disposed read view lets go of the window's keys, its worker and the frames it asked for", () => {
+  const root = document.createElement("div"); document.body.append(root);
+  const w = new FakeWorker(new URL("https://app.example/engine.worker.ts"), { type: "module" });
+  let next = 1000;
+  const request = vi.spyOn(globalThis, "requestAnimationFrame").mockImplementation(() => ++next);
+  const cancel = vi.spyOn(globalThis, "cancelAnimationFrame").mockImplementation(() => {});
+  try {
+    const view = readView(root, new ArrayBuffer(8), [A4, A4], w as unknown as Worker);
+    const scroll = root.querySelector<HTMLElement>(".hwp-scroll")!;
+    const pages = root.querySelector<HTMLElement>(".hwp-pages")!;
+    scroll.dispatchEvent(new Event("scroll"));
+    const scrolled = next;
+    window.dispatchEvent(new Event("resize"));
+    const resized = next; // the window's listeners run in order and this view's is the last one
+    view.dispose();
+    expect(w.terminated).toBe(true);
+    const cancelled = cancel.mock.calls.map(([id]) => id);
+    expect(cancelled).toContain(scrolled);
+    expect(cancelled).toContain(resized);
+
+    const asked = request.mock.calls.length;
+    scroll.dispatchEvent(new Event("scroll"));
+    expect(request.mock.calls).toHaveLength(asked);
+    const selection = document.getSelection()!;
+    selection.removeAllRanges();
+    selectAll();
+    expect(selection.rangeCount && selection.getRangeAt(0).intersectsNode(pages)).toBeFalsy();
+  } finally {
+    request.mockRestore();
+    cancel.mockRestore();
+  }
 });

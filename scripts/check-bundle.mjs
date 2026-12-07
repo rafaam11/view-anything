@@ -26,9 +26,13 @@ const CODE_MARKERS_3D = /__THREE__|occt-import-js\.wasm/;
  */
 const TEXT_VIEWER = "src/text/viewer.ts";
 const CODE_MARKERS_TEXT = /__THREE__|occt-import-js\.wasm|highlightAuto/;
-/** The hwp viewer starts the engine in a worker; the engine itself never joins its chunks. */
+/**
+ * The hwp viewer starts the engine in a worker; the engine itself never joins its chunks. Edit mode
+ * (the studio frame and the wasm URL it passes) is a chunk of its own, loaded only when asked for.
+ */
 const HWP_VIEWER = "src/office/hwp/viewer.ts";
-const FORBIDDEN_HWP = /three|occt|rhwp/i;
+const HWP_EDIT = "src/office/hwp/edit/edit-mode.ts";
+const FORBIDDEN_HWP = /three|occt|rhwp|hwp\/edit\/edit-mode/i;
 const CODE_MARKERS_HWP = /__THREE__|occt-import-js\.wasm|__wbg_hwpdocument_free/;
 const HWP_WASM = /^rhwp_bg.*\.wasm$/;
 /**
@@ -89,6 +93,7 @@ export function checkManifest(manifest, readChunk) {
   }
   const hwp = findChunk(manifest, HWP_VIEWER);
   if (hwp) problems.push(...walk(manifest, hwp, hwp, readChunk, FORBIDDEN_HWP, CODE_MARKERS_HWP));
+  if (hwp && !findChunk(manifest, HWP_EDIT)) problems.push(`hwp edit chunk (${HWP_EDIT}) not found in the manifest`);
   if (readChunk) {
     const budgets = [...entries.map((k) => [k, BUDGET_KIB.entry]), ...(md ? [[md, BUDGET_KIB[MD_VIEWER]]] : [])];
     for (const [key, limit] of budgets) {

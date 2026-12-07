@@ -16,6 +16,11 @@ export function followLink(e: MouseEvent, pages: HTMLElement): void {
     target?.scrollIntoView({ block: "start" });
     return;
   }
+  openExternalLink(href);
+}
+
+/** Opens a web or mail link outside the app; files, scripts, other schemes and non-URLs are ignored. */
+export function openExternalLink(href: string): void {
   let url: URL;
   try { url = new URL(href); } catch { return; }
   if (url.protocol === "http:" || url.protocol === "https:" || url.protocol === "mailto:") {
