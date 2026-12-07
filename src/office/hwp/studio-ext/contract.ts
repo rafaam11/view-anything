@@ -60,3 +60,50 @@ export interface VaDeps {
   autosave: { getCurrentDraftId(): string | null };
   setThemeMode(mode: StudioThemeMode): void;
 }
+
+/** The app's file commands in the studio's file menu, registered as `ext:va-<name>`. */
+export type VaFileCommand = "save" | "save-as" | "open" | "open-backups" | "finish";
+
+const FILE_COMMANDS: readonly VaFileCommand[] = ["save", "save-as", "open", "open-backups", "finish"];
+
+/** "ext:va-save-as" → "save-as"; any other id (ext:va-print, built-in commands) → null. */
+export function fileCommandOf(id: string): VaFileCommand | null {
+  const name = id.startsWith("ext:va-") ? id.slice("ext:va-".length) : null;
+  return FILE_COMMANDS.find((c) => c === name) ?? null;
+}
+
+/** A keydown the studio hands back to the app, as KeyboardEventInit fields. */
+export interface VaKeyInit {
+  code: string;
+  key: string;
+  ctrlKey: boolean;
+  shiftKey: boolean;
+  altKey: boolean;
+  metaKey: boolean;
+}
+
+/** The app's side of the host, set by connectStudio once the studio is connected. */
+export interface VaHostHandler {
+  run(c: VaFileCommand): void;
+  appKey(init: VaKeyInit): void;
+  /** A link the user followed; the app checks the scheme before opening anything. */
+  openExternal(href: string): void;
+  /** Why the command cannot run now, or null when it can. */
+  disabledReason(c: VaFileCommand): string | null;
+}
+
+/** What installHost (host.ts) leaves, frozen, at `window.rhwpStudio.host` in the studio iframe. */
+export interface VaHost {
+  isDirty(): boolean;
+  onDirtyChanged(l: (dirty: boolean) => void): () => void;
+  sourceFormat(): "hwp" | "hwpx" | null;
+  pageCount(): number;
+  exportWithReport(format: "hwp" | "hwpx"): ExportReport;
+  setThemeMode(m: StudioThemeMode): void;
+  currentDraftId(): string | null;
+  setHostHandler(h: VaHostHandler | null): void;
+  handler(): VaHostHandler | null;
+}
+
+/** The studio window as far as the host goes; main.ts creates `rhwpStudio` before installVa runs. */
+export type VaStudioWindow = Window & { rhwpStudio?: { host?: VaHost } };

@@ -15,6 +15,15 @@ export const CONFLICT_RELOAD = "파일이 외부에서 바뀌었거나 삭제되
 /** The same for Markdown, which reloads from read mode. */
 export const CONFLICT_READ_MODE = "파일이 외부에서 바뀌었거나 읽을 수 없어 저장하지 않았습니다. 편집 내용은 그대로 있습니다. 다른 이름으로 저장하거나 읽기 모드에서 다시 여세요.";
 
+/** The app's commands at the top of the HWP editor's file menu (studio-ext/host.ts). */
+export const HWP_OPEN = "열기…";
+export const HWP_SAVE = "저장";
+export const HWP_SAVE_AS = "다른 이름으로 저장…";
+export const HWP_OPEN_BACKUPS = "백업 폴더 열기";
+export const HWP_FINISH = "편집 끝내기";
+/** The editor iframe's accessible name. */
+export const HWP_FRAME_TITLE = "한글 편집";
+
 /** An error as a sentence: its message, without the "Error: " prefix String(e) adds. */
 export function errorMessage(e: unknown): string {
   const text = (e instanceof Error ? e.message : String(e)).replace(/^Error: /, "").trim();
