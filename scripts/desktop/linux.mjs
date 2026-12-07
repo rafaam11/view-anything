@@ -5,8 +5,8 @@ import { spawn } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { isolated, fixtures, until, delay, run } from './common.mjs';
 const root=isolated(),evidence=path.join(root,'evidence');fs.mkdirSync(evidence,{recursive:true});
-const files=fixtures(root),original=fs.readFileSync(files.txt),packages=path.join(root,'packages/0.0.2'),entries=fs.readdirSync(packages),deb=path.join(packages,entries.find(n=>n.endsWith('.deb'))),appimage=path.join(packages,entries.find(n=>n.endsWith('.AppImage')));
-const name=run('dpkg-deb',['--field',deb,'Package'],{stdio:'pipe'}).trim(),results=[],errors=[];
+const files=fixtures(root),original=fs.readFileSync(files.txt),hwpxOriginal=fs.readFileSync(files.hwpx),packages=path.join(root,'packages/0.0.2'),entries=fs.readdirSync(packages),deb=path.join(packages,entries.find(n=>n.endsWith('.deb'))),appimage=path.join(packages,entries.find(n=>n.endsWith('.AppImage')));
+const name=run('dpkg-deb',['--field',deb,'Package'],{stdio:'pipe'}).trim(),results=[],errors=[],hwp={};
 let session,driver,wm;
 const request=async(method,route,body)=>{
   const response=await fetch('http://127.0.0.1:4444'+route,{method,headers:{'Content-Type':'application/json'},body:body===undefined?undefined:JSON.stringify(body),signal:AbortSignal.timeout(90000)});
@@ -34,6 +34,29 @@ async function stop(){
   if(driver){const owned=driver;driver=null;const exited=new Promise(resolve=>owned.once('exit',resolve));try{process.kill(-owned.pid,'SIGTERM');}catch{}if(owned.exitCode===null&&owned.signalCode===null)await exited;await delay(200);}
 }
 async function collect(){errors.push(...await js('return window.__desktopErrors??[]'));}
+// HWP edit mode: the studio is a same-origin frame. Page JS reaches it through the frame element;
+// typing and browser keys go through WebDriver's frame context.
+const FRAME='iframe[title="한글 편집"]',INPUT='textarea[aria-label="문서 편집 입력"]',ELEMENT='element-6066-11e4-a52e-4f735466cecf';
+const studio=(body,...args)=>js(`const fr=document.querySelector('${FRAME}'),w=fr?.contentWindow,d=fr?.contentDocument;${body}`,...args);
+const studioReady=()=>until(()=>studio('return w?.rhwpStudio?.host?.sourceFormat()==="hwpx"&&d.querySelector("#scroll-content canvas.document-page-canvas")!=null'),'HWP edit mode');
+const studioDirty=()=>until(()=>studio('return w.rhwpStudio.host.isDirty()'),'HWP document dirty',3000).then(()=>true,()=>false);
+const hwpText=text=>`[...document.querySelectorAll(".hwp-text")].some(l=>l.textContent.includes(${JSON.stringify(text)}))`;
+// keys.ts listens on the frame's window: an event from the frame's own constructor on its focused element.
+const frameKey=(key,code,init)=>studio('(d.activeElement??d).dispatchEvent(new w.KeyboardEvent("keydown",{key:arguments[0],code:arguments[1],bubbles:true,cancelable:true,...arguments[2]}));return true;',key,code,init);
+// WebDriver key values (private-use code points).
+const [SHIFT,CONTROL,ESCAPE,F10]=[0xE008,0xE009,0xE00C,0xE03A].map(c=>String.fromCharCode(c));
+const press=(...chord)=>cmd('/actions',{actions:[{type:'key',id:'keyboard',actions:[...chord.map(value=>({type:'keyDown',value})),...chord.toReversed().map(value=>({type:'keyUp',value}))]}]});
+async function inStudio(work){const frame=await cmd('/element',{using:'css selector',value:FRAME});await cmd('/frame',{id:frame});try{return await work();}finally{await cmd('/frame/parent',{});}}
+// Element send keys first; WebKitWebDriver may refuse the off-screen input sink, and then the focused input gets /actions keys.
+const typeInStudio=text=>inStudio(async()=>{
+  const input=(await cmd('/element',{using:'css selector',value:INPUT}))[ELEMENT];
+  try{await cmd(`/element/${input}/value`,{text});return 'element send keys';}
+  catch(error){await js(`document.querySelector('${INPUT}').focus();`);await cmd('/actions',{actions:[{type:'key',id:'keyboard',actions:[...text].flatMap(value=>[{type:'keyDown',value},{type:'keyUp',value}])}]});return `focus + actions (send keys: ${String(error.message).slice(0,160)})`;}
+});
+const clickFirstPage=()=>inStudio(async()=>{const page=await cmd('/element',{using:'css selector',value:'#scroll-content canvas.document-page-canvas'});await cmd(`/element/${page[ELEMENT]}/click`,{});});
+const invoke=(command,args)=>cmd('/execute/async',{script:'const done=arguments[2];window.__TAURI__.core.invoke(arguments[0],arguments[1]).then(value=>done({value}),error=>done({error:String(error)}));',args:[command,args]}).then(r=>{if(r.error)throw Error(r.error);return r.value;});
+const countFiles=dir=>fs.readdirSync(dir,{recursive:true}).filter(n=>fs.statSync(path.join(dir,n)).isFile()).length;
+const activeWindow=()=>{try{return run('xdotool',['getactivewindow'],{stdio:'pipe'}).trim();}catch{return '';}};
 try{
   wm=spawn('openbox',[],{stdio:'ignore'});await delay(500);
   run('sudo',['dpkg','-i',deb]);const installed=run('dpkg',['-L',name],{stdio:'pipe'}).split('\n').find(p=>p.startsWith('/usr/bin/')&&fs.existsSync(p)&&fs.statSync(p).isFile());assert(installed);
@@ -51,6 +74,53 @@ try{
     await start(binary,files.docx);await wait('document.querySelector(".docx-pages section.docx")?.textContent.includes("needle desktop test")');await screenshot(`${format}-docx`);await collect();await stop();results.push(`${format}: DOCX page rendering`);
     // The HWP engine is a wasm module worker: the gate for WebKitGTK's module workers and wasm.
     await start(binary,files.hwpx);await wait('document.querySelector(".hwp-page svg") != null && [...document.querySelectorAll(".hwp-text")].some(l=>l.textContent.includes("needle desktop test"))');await screenshot(`${format}-hwpx`);await collect();await stop();results.push(`${format}: HWPX page rendering in the engine worker`);
+    // HWP edit mode (spec 10). a: typing, dispatched Ctrl+S with one backup, 편집 끝내기, and the saved text after a restart.
+    await start(binary,files.hwpx);await wait(hwpText('needle desktop test'));await click('편집');await studioReady();
+    const record=hwp[format]={handshake:await studio(`return {top:location.origin,frame:w.location.origin,input:d.querySelector('${INPUT}')!=null,host:w.rhwpStudio?.host!=null}`)};
+    // The key "0"x16 has no folder, so the command returns the backup root (shared by the deb and AppImage runs).
+    const backups=await invoke('hwp_backup_dir',{key:'0'.repeat(16)}),before=countFiles(backups);
+    record.typing=await typeInStudio('VAEDIT');
+    // Not dirty: the caret was not in the body. Click the first page once and type again.
+    if(!await studioDirty()){await clickFirstPage();record.typing+=`; after a page click: ${await typeInStudio('VAEDIT')}`;assert(await studioDirty(),'Typed keys did not reach the HWP document');}
+    await frameKey('s','KeyS',{ctrlKey:true});
+    // Content losses turn the save into 다른 이름으로 저장 (a native dialog): fail with the app dialog's text instead of clicking through.
+    if(await until(()=>js('return document.querySelector("dialog[open]")?"dialog":document.querySelector(".va-toast:not([hidden])")?.textContent==="저장했습니다"?"saved":null'),'HWP save toast or app dialog')==='dialog'){await screenshot(`${format}-hwp-save-dialog`);throw Error(`HWP save asked: ${await js('return document.querySelector("dialog[open]").textContent')}`);}
+    assert.notDeepEqual(fs.readFileSync(files.hwpx),hwpxOriginal);assert.equal(countFiles(backups),before+1);
+    await studio('d.querySelector(\'.menu-item[data-menu="file"] .menu-title\').dispatchEvent(new w.MouseEvent("mousedown",{bubbles:true,cancelable:true}));d.querySelector(\'.md-item[data-cmd="ext:va-finish"]\').click();return true;');
+    await wait(`document.querySelector('${FRAME}')==null&&${hwpText('VAEDIT')}`);await collect();await stop();
+    await start(binary,files.hwpx);await wait(hwpText('VAEDIT'));await screenshot(`${format}-hwp-reopen`);await collect();await stop();fs.writeFileSync(files.hwpx,hwpxOriginal);
+    results.push(`${format}: HWPX edit mode in the studio frame (typing: ${record.typing}), dispatched Ctrl+S saved with one backup (${before} to ${before+1}), 편집 끝내기, saved text after a restart`);
+    // b: Ctrl+P runs the studio's print; its confirm calls window.print(), which must bring up the GTK print dialog.
+    await start(binary,files.hwpx);await wait(hwpText('needle desktop test'));await click('편집');await studioReady();
+    const app=activeWindow();assert(app,'The app window must be active before printing');
+    await frameKey('p','KeyP',{ctrlKey:true});await until(()=>studio('return d.querySelector(".modal-overlay .dialog-btn-primary")!=null'),'studio print guidance');
+    // print() blocks the page until its dialog closes: click from a timer so this call returns first, then only X11 tools until Escape.
+    record.print={confirm:await studio('const b=d.querySelector(".modal-overlay .dialog-btn-primary");setTimeout(()=>b.click(),0);return b.textContent;'),escape:'key --window'};
+    const printer=await until(()=>{const id=activeWindow();return id&&id!==app?id:null;},'GTK print dialog',30000);
+    await delay(1000);await screenshot(`${format}-hwp-print`);record.print.title=run('xdotool',['getwindowname',printer],{stdio:'pipe'}).trim();
+    run('xdotool',['key','--window',printer,'Escape']);
+    if(!await until(()=>activeWindow()!==printer,'GTK print dialog closes',5000).catch(()=>false)){record.print.escape='windowfocus + key';run('xdotool',['windowfocus','--sync',printer]);run('xdotool',['key','Escape']);await until(()=>activeWindow()!==printer,'GTK print dialog closes',15000);}
+    await until(()=>studio('return d.querySelector(".modal-overlay")==null'),'studio print modal closed');
+    results.push(`${format}: Ctrl+P in the studio frame brings up the GTK print dialog "${record.print.title}"`);
+    // c: WebKitGTK browser keys on the focused studio input: record whether a window opens or the page moves. Ctrl+Shift+R right-aligns, which leaves an edit for d.
+    const handles=async()=>(await request('GET',`/session/${session}/window/handles`)).length,url=()=>request('GET',`/session/${session}/url`);
+    record.browserKeys=[{key:'before',handles:await handles(),url:await url()}];
+    for(const [label,chord] of [['Ctrl+N',[CONTROL,'n']],['Ctrl+Shift+R',[CONTROL,SHIFT,'r']],['Ctrl+P',[CONTROL,'p']],['F10',[F10]]]){
+      await inStudio(async()=>{await js(`document.querySelector('${INPUT}').focus();`);await press(...chord);});await delay(500);
+      const modal=await studio('return d.querySelector(".modal-overlay")!=null');record.browserKeys.push({key:label,handles:await handles(),url:await url(),modal});
+      if(modal)await inStudio(()=>press(ESCAPE));
+    }
+    await until(()=>studio('return d.querySelector(".modal-overlay")==null'),'studio modals closed',10000);
+    results.push(`${format}: WebKitGTK browser keys in the studio input recorded`);
+    // d: the idle autosave leaves a draft; after a restart, once the window's beat has expired, the read view offers it and 버리기 drops it.
+    record.draftTyping=await typeInStudio('DRAFT');if(!await studioDirty()){await clickFirstPage();record.draftTyping+=`; after a page click: ${await typeInStudio('DRAFT')}`;assert(await studioDirty(),'Typed keys did not reach the HWP document');}await delay(12000);
+    await until(()=>js('return Object.keys(localStorage).some(k=>k.startsWith("va.hwp.drafts.v1:"))'),'HWP draft recorded',30000);await delay(2000);
+    await collect();await stop();await delay(16000);
+    const draft='[...document.querySelectorAll(".va-banner[data-kind=warning]")].find(b=>b.textContent.startsWith("저장하지 않은 편집 내용이 있습니다("))';
+    await start(binary,files.hwpx);await wait(`${draft}!=null`);await screenshot(`${format}-hwp-draft`);
+    await js(`[...${draft}.querySelectorAll("button")].find(b=>b.textContent==="버리기").click();return true;`);await wait('document.querySelector("dialog[open]") != null');await click('버리기');
+    await wait(`${draft}==null`);await collect();await stop();fs.writeFileSync(files.hwpx,hwpxOriginal);
+    results.push(`${format}: an HWP draft survives a restart as a read-view banner, and 버리기 drops it`);
     await start(binary,files.pcd);await wait('document.querySelector(".va3d-status")?.textContent.includes("점 8")');await screenshot(`${format}-cloud`);await collect();await stop();results.push(`${format}: native PCD load and GPU canvas`);
     await start(binary,files.stl);await wait('document.querySelector(".va3d-status")?.textContent.includes("삼각형")');await screenshot(`${format}-mesh`);await collect();
     // Export through the real GTK file chooser in this isolated Xvfb desktop.
@@ -67,6 +137,6 @@ try{
     await cmd('/url',{url:pathToFileURL(out).href});await wait('document.querySelector(".va3d-status")?.textContent.includes("전체")');await key('1');await delay(100);await screenshot(`${format}-offline-html`);results.push(`${format}: native save dialog and exported HTML canvas`);await stop();
   }
   run('sudo',['dpkg','--remove',name]);assert(!fs.existsSync(installed));results.push('deb uninstall removes installed binary');assert.deepEqual(errors,[]);
-  fs.writeFileSync(path.join(evidence,'results.json'),JSON.stringify({ok:true,results,errors,environment:{platform:process.platform,display:process.env.DISPLAY,renderer:'WebKitGTK on Xvfb, Mesa software'},limits:['Web content controls use WebDriver JS events; GTK save/clipboard use real native paths.','No physical desktop/Wayland or default-app chooser interaction.']},null,2));console.log(results.join('\nPASS '));
-}catch(error){await screenshot('failure').catch(()=>{});fs.writeFileSync(path.join(evidence,'results.json'),JSON.stringify({ok:false,results,errors,error:String(error.stack??error)},null,2));throw error;
+  fs.writeFileSync(path.join(evidence,'results.json'),JSON.stringify({ok:true,results,errors,hwp,environment:{platform:process.platform,display:process.env.DISPLAY,renderer:'WebKitGTK on Xvfb, Mesa software'},limits:['Web content controls use WebDriver JS events; GTK save/clipboard use real native paths.','No physical desktop/Wayland or default-app chooser interaction.']},null,2));console.log(results.join('\nPASS '));
+}catch(error){await screenshot('failure').catch(()=>{});fs.writeFileSync(path.join(evidence,'results.json'),JSON.stringify({ok:false,results,errors,hwp,error:String(error.stack??error)},null,2));throw error;
 }finally{await stop();wm?.kill();}

@@ -8,7 +8,7 @@ import { chromium } from 'playwright';
 import { isolated, fixtures, until, delay, run, repo } from './common.mjs';
 const root = isolated(), evidence = path.join(root,'evidence'); fs.mkdirSync(evidence,{recursive:true});
 const ps = (action, extra=[], options={}) => run('powershell.exe',['-NoProfile','-File',path.join(repo,'scripts/desktop/windows.ps1'),'-Action',action,'-Root',root,...extra],options);
-const files = fixtures(root), original = fs.readFileSync(files.txt), config = JSON.parse(fs.readFileSync(path.join(root,'config-0.0.1.json'),'utf8'));
+const files = fixtures(root), original = fs.readFileSync(files.txt), hwpxOriginal = fs.readFileSync(files.hwpx), config = JSON.parse(fs.readFileSync(path.join(root,'config-0.0.1.json'),'utf8'));
 const pkg = version => path.join(root,'packages',version,fs.readdirSync(path.join(root,'packages',version)).find(n=>n.endsWith('.exe')));
 const target = pkg('0.0.2'), signature = fs.readFileSync(target+'.sig','utf8').trim();
 const exe = path.join(root,'installed app','view-anything.exe');
@@ -24,6 +24,7 @@ const server=http.createServer((req,res)=>{
 const env={...process.env,WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:'--remote-debugging-port=9239',WEBVIEW2_USER_DATA_FOLDER:path.join(root,'webview')};
 const watch=p=>{p.on('pageerror',e=>errors.push(e.message));return p;};
 const state=(p,name)=>p.waitForFunction(name=>document.querySelector('.va-update')?.dataset.state===name,name,{timeout:60000});
+const countFiles=dir=>fs.readdirSync(dir,{recursive:true}).filter(n=>fs.statSync(path.join(dir,n)).isFile()).length;
 try {
   await new Promise(resolve=>server.listen(18761,'127.0.0.1',resolve));
   ps('snapshot');ps('install',['-Installer',pkg('0.0.1')]);ps('associations');results.push('silent NSIS install and registry associations');
@@ -51,6 +52,28 @@ try {
     await p.screenshot({path:path.join(evidence,`installed-${ext}.png`)});
   }
   results.push('ShellExecuteEx registered Open With for spaced/Korean TXT, PNG, PDF, PCD, DOCX and HWPX');
+  // HWP edit mode: keys typed into the studio frame, Ctrl+S over the file with one backup, 편집 끝내기, and the text in a reopened window.
+  {
+    const p=pages.hwpx,frame='iframe[title="한글 편집"]',f=p.frameLocator(frame),input=f.getByLabel('문서 편집 입력',{exact:true});
+    await p.getByRole('button',{name:'편집',exact:true}).click();const studio=await (await p.locator(frame).elementHandle()).contentFrame();
+    await studio.waitForFunction(()=>window.rhwpStudio?.host?.sourceFormat()==='hwpx'&&document.querySelector('#scroll-content canvas.document-page-canvas')!==null,null,{timeout:60000});
+    // The key "0"x16 has no folder, so the command returns the backup root.
+    const backups=await p.evaluate(()=>window.__TAURI__.core.invoke('hwp_backup_dir',{key:'0'.repeat(16)})),before=countFiles(backups);
+    const dirty=()=>studio.waitForFunction(()=>window.rhwpStudio.host.isDirty(),null,{timeout:3000}).then(()=>true,()=>false);
+    await input.focus();await p.keyboard.type('VAEDIT');
+    // Not dirty: the caret was not in the body. Click the first page once and type again.
+    if(!await dirty()){await f.locator('#scroll-content canvas.document-page-canvas').first().click({force:true});await input.focus();await p.keyboard.type('VAEDIT');assert(await dirty(),'Typed keys did not reach the HWP document');}
+    await p.keyboard.press('Control+s');
+    // Content losses turn the save into 다른 이름으로 저장 (a native dialog): fail with the app dialog's text instead of clicking through.
+    const asked=p.locator('dialog[open]').first();await p.getByText('저장했습니다',{exact:true}).or(asked).first().waitFor({timeout:60000});
+    if(await asked.isVisible()){await p.screenshot({path:path.join(evidence,'installed-hwp-save-dialog.png')});throw Error(`HWP save asked: ${await asked.textContent()}`);}
+    assert.notDeepEqual(fs.readFileSync(files.hwpx),hwpxOriginal);assert.equal(countFiles(backups),before+1);
+    await f.locator('.menu-item[data-menu="file"] .menu-title').dispatchEvent('mousedown');await f.locator('.md-item[data-cmd="ext:va-finish"]').click();
+    await p.locator(frame).waitFor({state:'detached'});await p.locator('.hwp-text',{hasText:'VAEDIT'}).first().waitFor();
+    const a=config.bundle.fileAssociations.find(a=>a.ext.includes('hwpx')),opened=context.waitForEvent('page');ps('open',['-File',files.hwpx,'-Class',a.name]);const reopened=watch(await opened);
+    await reopened.locator('.hwp-text',{hasText:'VAEDIT'}).first().waitFor();await reopened.screenshot({path:path.join(evidence,'installed-hwp-reopen.png')});
+    fs.writeFileSync(files.hwpx,hwpxOriginal);results.push(`HWPX edit mode: keys typed in the studio frame, Ctrl+S saved over the file with one backup (${before} to ${before+1}), 편집 끝내기 and a reopened window show the text`);
+  }
   const text=pages.txt;await text.getByRole('button',{name:'편집',exact:true}).click();await text.getByLabel('텍스트 내용').fill('unsaved update test\n');
   await first.getByRole('button',{name:'재시작',exact:true}).click();const dialog=first.locator('.va-update-dialog');await dialog.waitFor();await dialog.getByText('저장하지 않은 변경과 진행 중인 작업은 사라집니다. 저장하려면 취소하세요.',{exact:true}).waitFor();
   assert.equal(await text.locator('#app').getAttribute('inert'),'');
