@@ -44,6 +44,14 @@ export const platform = {
   async writeFileNew(path: string, data: Uint8Array): Promise<void> {
     await invoke("write_file_new", data, { headers: { "x-va-path": encodeURIComponent(path) } });
   },
+  /** Keeps a copy of an HWP original before edit mode first writes over it; resolves with the copy's path. */
+  async hwpBackup(key: string, name: string, data: Uint8Array): Promise<string> {
+    return invoke<string>("hwp_backup", data, { headers: { "x-va-backup-key": encodeURIComponent(key), "x-va-backup-name": encodeURIComponent(name) } });
+  },
+  /** The folder of `key`'s HWP backups, or the backup root while it has none. */
+  async hwpBackupDir(key: string): Promise<string> {
+    return invoke<string>("hwp_backup_dir", { key });
+  },
   async writeImageCopy(path: string, source: string, data: Uint8Array): Promise<void> {
     await invoke("write_image_copy", data, { headers: { "x-va-path": encodeURIComponent(path), "x-va-source": encodeURIComponent(source) } });
   },

@@ -1,5 +1,6 @@
 mod args;
 mod cloud;
+mod hwp_backup;
 mod update;
 mod text_codec;
 
@@ -438,6 +439,7 @@ pub fn run() {
             update::update_status,
             update::update_request
             ,cloud::cloud_request, cloud::cloud_register, cloud::cloud_cancel, cloud::cloud_close, cloud::cloud_chunk, cloud::cloud_point
+            ,hwp_backup::hwp_backup, hwp_backup::hwp_backup_dir
         ])
         .setup(|app| {
             let argv: Vec<String> = std::env::args().collect();
@@ -445,6 +447,15 @@ pub fn run() {
             // Relative to where the command ran, like the single-instance path above.
             let cwd = std::env::current_dir().unwrap_or_default();
             create_window_mode(app.handle(), launch.path.map(|p| absolute(p, &cwd)), launch.text)?;
+            // Month-old hwp backups go off the start-up path.
+            if let Ok(root) = hwp_backup::backup_root(app.handle()) {
+                std::thread::spawn(move || {
+                    let now = std::time::SystemTime::now();
+                    if let Err(e) = hwp_backup::prune_backups(&root, now, hwp_backup::KEEP, hwp_backup::MAX_AGE) {
+                        eprintln!("failed to prune hwp backups: {e}");
+                    }
+                });
+            }
             Ok(())
         })
         .run(tauri::generate_context!())

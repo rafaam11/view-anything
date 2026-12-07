@@ -2,12 +2,20 @@
 // document. The viewer loads this module only when 편집 is pressed. The studio gets the app's single
 // rhwp wasm by URL, so no second copy is emitted; the engine's JS stays in the studio's own bundle.
 import wasmUrl from "@rhwp/core/rhwp_bg.wasm?url";
+import { OPEN_EVENT } from "../../../open-route";
 import { platform } from "../../../platform";
+import { addRecent } from "../../../recent";
 import { currentMode } from "../../../theme";
-import { DISCARD, errorMessage, HWP_HWP3_SAVE_AS } from "../../../ui/strings";
+import {
+  DISCARD, errorMessage, HWP_HWP3_SAVE_AS, HWP_LOSS_CONFIRM, HWP_SAVE_ANYWAY, HWP_SAVING, HWP_UNVERIFIED,
+} from "../../../ui/strings";
+import { toast } from "../../../ui/toast";
 import { openExternalLink } from "../../links";
 import type { HwpContainer } from "../guard";
-import type { VaHostHandler } from "../studio-ext/contract";
+import { openInWorker } from "../open-worker";
+import type { VaFileCommand, VaHostHandler } from "../studio-ext/contract";
+import { backupKey, backupName } from "./backup";
+import { createSaver, type SaveIo } from "./save";
 import { connectStudio, type StudioConnection, StudioConnectError, seedStudioTheme, watchTheme } from "./studio-host";
 
 /** The largest document edit mode takes, the read view's limit. */
@@ -44,6 +52,58 @@ function within<T>(work: Promise<T>, ms: number): Promise<T> {
   });
 }
 
+/** 다른 이름으로 저장's suggestion: "<name>-copy.<format>" beside the file. */
+function copyPath(path: string, format: "hwp" | "hwpx"): string {
+  const cut = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1;
+  const name = path.slice(cut);
+  const dot = name.lastIndexOf(".");
+  return `${path.slice(0, cut)}${dot > 0 ? name.slice(0, dot) : name}-copy.${format}`;
+}
+
+/** What a save reaches outside: the connected studio, the disk and the app's dialogs. */
+function saveIo(studio: () => StudioConnection, path: () => string): SaveIo {
+  return {
+    async exportWithReport(f) {
+      const report = studio().host.exportWithReport(f);
+      // A copy of this window's own: the export comes from the studio frame.
+      return { bytes: new Uint8Array(report.bytes), contentLoss: report.contentLoss };
+    },
+    studioPageCount: async () => studio().host.pageCount(),
+    async verifyPages(b) {
+      // The worker takes the buffer it is given, so it gets a copy.
+      const { worker, sizes } = await openInWorker(new Uint8Array(b).buffer);
+      worker.terminate();
+      return sizes.length;
+    },
+    async backup(p, name, data) {
+      await platform.hwpBackup(await backupKey(p), backupName(name, new Date()), data);
+    },
+    writeChecked: (p, expected, data) => platform.writeFileChecked(p, expected, data),
+    writeNew: (p, data) => platform.writeFileNew(p, data),
+    read: async p => new Uint8Array(await platform.readFileRaw(p)),
+    async notifySaved(fileName) {
+      await studio().rpc.call("notifySaved", { fileName });
+    },
+    // Drafts come with recovery; until then there is none to delete.
+    deleteDraft: async () => {},
+    pickPath: (_name, format) => platform.saveDialog({
+      title: "다른 이름으로 저장",
+      defaultPath: copyPath(path(), format),
+      filters: [{ name: "한글 문서", extensions: format === "hwpx" ? ["hwpx", "hwp"] : ["hwp", "hwpx"] }],
+    }),
+    confirmLoss: lines => platform.confirmDanger([HWP_LOSS_CONFIRM, ...lines].join("\n"), HWP_SAVE_ANYWAY),
+    confirmUnverified: p => platform.confirmDanger(`${HWP_UNVERIFIED}\n${p}`, HWP_SAVE_ANYWAY),
+    alert: t => platform.alert(t),
+    notice: (t, kind) => platform.notice(t, kind),
+    toast: t => toast(t),
+    addRecent: p => addRecent(p),
+    setTitle: (name, dirty) => { void platform.setWindowTitle((dirty ? "● " : "") + name).catch(() => {}); },
+  };
+}
+
+/** The commands that wait while a save runs. */
+const WAIT_FOR_SAVE: readonly VaFileCommand[] = ["save", "save-as", "finish"];
+
 /**
  * Puts the studio in `root` and opens the document in it. Rejects, with the edit area taken out
  * again, when the studio does not connect or open the document; the caller then shows the read view.
@@ -67,7 +127,18 @@ export async function enterEdit(root: HTMLElement, o: EditOptions): Promise<Edit
   let conn: StudioConnection | null = null;
   let stopTheme = () => {};
   let stopDirty = () => {};
-  const title = () => { void platform.setWindowTitle((dirty ? "● " : "") + o.name).catch(() => {}); };
+  /** The file the window is on; 다른 이름으로 저장 moves it to the new file. */
+  const saver = createSaver({
+    path: o.path, name: o.name, base: o.bytes,
+    format: o.format === "hwp3" ? "hwp" : o.format,
+    saveAsOnly: o.format === "hwp3" ? HWP_HWP3_SAVE_AS : null,
+    accepted: null, backedUp: false,
+  }, saveIo(() => {
+    if (!conn) throw new Error("편집 화면이 닫혔습니다.");
+    return conn;
+  }, () => saver.state.path), () => dirty);
+  let saving = false;
+  const title = () => { void platform.setWindowTitle((dirty ? "● " : "") + saver.state.name).catch(() => {}); };
 
   const dispose = () => {
     if (closed) return;
@@ -81,7 +152,8 @@ export async function enterEdit(root: HTMLElement, o: EditOptions): Promise<Edit
     // The window may have closed while the question was open.
     if (closed) return true;
     dispose();
-    o.onExit({ path: o.path, name: o.name, bytes: o.bytes });
+    const { path, name, base } = saver.state;
+    o.onExit({ path, name, bytes: base });
     return true;
   };
   /** The leave in progress: a second 편집 끝내기 while its question is open gets the same answer. */
@@ -96,14 +168,38 @@ export async function enterEdit(root: HTMLElement, o: EditOptions): Promise<Edit
     }
     return leaving;
   };
+  const failed = (e: unknown) => { void platform.alert(errorMessage(e)).catch(() => {}); };
+  /** One save at a time; whatever the save did not report itself ends in an alert. */
+  const runSave = async (work: () => Promise<unknown>) => {
+    if (saving) return;
+    saving = true;
+    try {
+      await work();
+    } catch (e) {
+      failed(e);
+    } finally {
+      saving = false;
+    }
+  };
+  const openBackups = async () => {
+    try {
+      await platform.openWithDefaultApp(await platform.hwpBackupDir(await backupKey(saver.state.path)));
+    } catch (e) {
+      failed(e);
+    }
+  };
   const handler: VaHostHandler = {
     run(c) {
-      // Saving and opening come with the file commands; until then only 편집 끝내기 does anything.
-      if (live && c === "finish") leave().catch(e => { void platform.alert(errorMessage(e)).catch(() => {}); });
+      if (!live || (saving && WAIT_FOR_SAVE.includes(c))) return;
+      if (c === "save") void runSave(saver.save);
+      else if (c === "save-as") void runSave(saver.saveAs);
+      else if (c === "open") window.dispatchEvent(new CustomEvent(OPEN_EVENT));
+      else if (c === "open-backups") void openBackups();
+      else if (c === "finish") leave().catch(failed);
     },
     appKey() {},
     openExternal: href => openExternalLink(href),
-    disabledReason: () => null,
+    disabledReason: c => saving && WAIT_FOR_SAVE.includes(c) ? HWP_SAVING : null,
   };
 
   try {

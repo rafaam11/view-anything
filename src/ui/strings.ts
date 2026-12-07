@@ -30,6 +30,26 @@ export const HWP_EDIT_TITLE = "편집 모드";
 export const HWP_EDIT_FAILED = "편집 화면을 열지 못했습니다.";
 /** A warning banner over the editor for an HWP 3 document. */
 export const HWP_HWP3_SAVE_AS = "이전 형식(HWP 3) 문서는 다른 이름으로 저장만 할 수 있습니다.";
+/** Why 저장 turns into 다른 이름으로 저장 (an alert before the dialog). */
+export const HWP_LOSS_SAVE_AS = "내용 손실이 있어 다른 이름으로 저장만 할 수 있습니다";
+export const HWP_RECOVERED_HWP_SAVE_AS = "복구한 편집 내용은 HWP로 보관되어 다른 이름으로 저장만 할 수 있습니다";
+export const HWP_RECOVERED_CHANGED_SAVE_AS = "복구한 뒤 원본 파일이 바뀌어 다른 이름으로 저장만 할 수 있습니다";
+/** A save that stopped before writing (alerts). */
+export const HWP_EXPORT_FAILED = "문서를 내보내지 못했습니다.";
+export const HWP_LOSS_UNREADABLE = "내용 손실 보고를 읽지 못해 저장하지 않았습니다.";
+export const HWP_VERIFY_FAILED = "저장할 내용을 다시 열어 확인하지 못했습니다. 파일은 그대로입니다.";
+export const HWP_PAGES_DIFFER = (a: number, b: number) => `다시 연 문서의 쪽 수가 다릅니다(편집 ${a}쪽, 확인 ${b}쪽). 파일은 그대로입니다.`;
+export const HWP_BACKUP_FAILED = "원본을 백업하지 못해 덮어쓰지 않았습니다. 다른 이름으로 저장하세요.";
+/** Written, but the file read back otherwise: the edits stay unsaved. */
+export const HWP_REREAD_DIFFERS = "저장한 파일을 다시 읽은 내용이 다릅니다. 다른 이름으로도 저장해 두세요.";
+/** 다른 이름으로 저장 of a document that did not open again: a confirmDanger, then the path. */
+export const HWP_UNVERIFIED = "확인하지 못한 파일입니다";
+/** Losses to accept before a save: a confirmDanger, then one line per kind of loss. */
+export const HWP_LOSS_CONFIRM = "다음 내용이 빠진 채 저장됩니다.";
+export const HWP_SAVE_ANYWAY = "그래도 저장";
+export const HWP_SAVE_AS_TYPE = "HWP 또는 HWPX 파일로만 저장할 수 있습니다.";
+/** Why the editor's save and finish commands wait. */
+export const HWP_SAVING = "저장하는 중입니다";
 
 /** An error as a sentence: its message, without the "Error: " prefix String(e) adds. */
 export function errorMessage(e: unknown): string {
