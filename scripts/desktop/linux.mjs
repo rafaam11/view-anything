@@ -56,7 +56,6 @@ const typeInStudio=text=>inStudio(async()=>{
 const clickFirstPage=()=>inStudio(async()=>{const page=await cmd('/element',{using:'css selector',value:'#scroll-content canvas.document-page-canvas'});await cmd(`/element/${page[ELEMENT]}/click`,{});});
 const invoke=(command,args)=>cmd('/execute/async',{script:'const done=arguments[2];window.__TAURI__.core.invoke(arguments[0],arguments[1]).then(value=>done({value}),error=>done({error:String(error)}));',args:[command,args]}).then(r=>{if(r.error)throw Error(r.error);return r.value;});
 const countFiles=dir=>fs.readdirSync(dir,{recursive:true}).filter(n=>fs.statSync(path.join(dir,n)).isFile()).length;
-const activeWindow=()=>{try{return run('xdotool',['getactivewindow'],{stdio:'pipe'}).trim();}catch{return '';}};
 try{
   wm=spawn('openbox',[],{stdio:'ignore'});await delay(500);
   run('sudo',['dpkg','-i',deb]);const installed=run('dpkg',['-L',name],{stdio:'pipe'}).split('\n').find(p=>p.startsWith('/usr/bin/')&&fs.existsSync(p)&&fs.statSync(p).isFile());assert(installed);
@@ -74,7 +73,9 @@ try{
     await start(binary,files.docx);await wait('document.querySelector(".docx-pages section.docx")?.textContent.includes("needle desktop test")');await screenshot(`${format}-docx`);await collect();await stop();results.push(`${format}: DOCX page rendering`);
     // The HWP engine is a wasm module worker: the gate for WebKitGTK's module workers and wasm.
     await start(binary,files.hwpx);await wait('document.querySelector(".hwp-page svg") != null && [...document.querySelectorAll(".hwp-text")].some(l=>l.textContent.includes("needle desktop test"))');await screenshot(`${format}-hwpx`);await collect();await stop();results.push(`${format}: HWPX page rendering in the engine worker`);
-    // HWP edit mode (spec 10). a: typing, dispatched Ctrl+S with one backup, 편집 끝내기, and the saved text after a restart.
+    // HWP edit mode (spec 10). The fixture goes back as it was however a step ends.
+    try{
+    // a: typing, dispatched Ctrl+S with one backup, 편집 끝내기, and the saved text after a restart.
     await start(binary,files.hwpx);await wait(hwpText('needle desktop test'));await click('편집');await studioReady();
     const record=hwp[format]={handshake:await studio(`return {top:location.origin,frame:w.location.origin,input:d.querySelector('${INPUT}')!=null,host:w.rhwpStudio?.host!=null}`)};
     // The key "0"x16 has no folder, so the command returns the backup root (shared by the deb and AppImage runs).
@@ -90,18 +91,18 @@ try{
     await wait(`document.querySelector('${FRAME}')==null&&${hwpText('VAEDIT')}`);await collect();await stop();
     await start(binary,files.hwpx);await wait(hwpText('VAEDIT'));await screenshot(`${format}-hwp-reopen`);await collect();await stop();fs.writeFileSync(files.hwpx,hwpxOriginal);
     results.push(`${format}: HWPX edit mode in the studio frame (typing: ${record.typing}), dispatched Ctrl+S saved with one backup (${before} to ${before+1}), 편집 끝내기, saved text after a restart`);
-    // b: Ctrl+P runs the studio's print; its confirm calls window.print(), which must bring up the GTK print dialog.
+    // b: WebKitGTK shows no print dialog for the studio frame (run 47818250970), so on Linux the studio has no print (spec 6):
+    // no 인쇄 item in its file menu, and a dispatched Ctrl+P opens nothing.
     await start(binary,files.hwpx);await wait(hwpText('needle desktop test'));await click('편집');await studioReady();
-    const app=activeWindow();assert(app,'The app window must be active before printing');
-    await frameKey('p','KeyP',{ctrlKey:true});await until(()=>studio('return d.querySelector(".modal-overlay .dialog-btn-primary")!=null'),'studio print guidance');
-    // print() blocks the page until its dialog closes: click from a timer so this call returns first, then only X11 tools until Escape.
-    record.print={confirm:await studio('const b=d.querySelector(".modal-overlay .dialog-btn-primary");setTimeout(()=>b.click(),0);return b.textContent;'),escape:'key --window'};
-    const printer=await until(()=>{const id=activeWindow();return id&&id!==app?id:null;},'GTK print dialog',30000);
-    await delay(1000);await screenshot(`${format}-hwp-print`);record.print.title=run('xdotool',['getwindowname',printer],{stdio:'pipe'}).trim();
-    run('xdotool',['key','--window',printer,'Escape']);
-    if(!await until(()=>activeWindow()!==printer,'GTK print dialog closes',5000).catch(()=>false)){record.print.escape='windowfocus + key';run('xdotool',['windowfocus','--sync',printer]);run('xdotool',['key','Escape']);await until(()=>activeWindow()!==printer,'GTK print dialog closes',15000);}
-    await until(()=>studio('return d.querySelector(".modal-overlay")==null'),'studio print modal closed');
-    results.push(`${format}: Ctrl+P in the studio frame brings up the GTK print dialog "${record.print.title}"`);
+    const fileMenu='d.querySelector(\'.menu-item[data-menu="file"] .menu-title\').dispatchEvent(new w.MouseEvent("mousedown",{bubbles:true,cancelable:true}));';
+    const fileItems=await studio(`${fileMenu}return [...d.querySelectorAll('.menu-item[data-menu="file"] .md-item[data-cmd]')].map(i=>i.dataset.cmd);`);
+    await screenshot(`${format}-hwp-file-menu`);await studio(`${fileMenu}return true;`);
+    assert(fileItems.includes('ext:va-finish'),`The studio file menu has no 편집 끝내기: ${fileItems.join()}`);
+    assert(!fileItems.includes('ext:va-print'),'The studio file menu still has ext:va-print on Linux');
+    await frameKey('p','KeyP',{ctrlKey:true});await delay(1000);
+    assert(await studio('return d.querySelector(".modal-overlay")==null'),'Ctrl+P opened a studio dialog on Linux');
+    record.print='hidden on Linux';
+    results.push(`${format}: no print in the studio on Linux: no ext:va-print in the file menu, and Ctrl+P opens nothing`);
     // c: WebKitGTK browser keys on the focused studio input: record whether a window opens or the page moves. Ctrl+Shift+R right-aligns, which leaves an edit for d.
     const handles=async()=>(await request('GET',`/session/${session}/window/handles`)).length,url=()=>request('GET',`/session/${session}/url`);
     record.browserKeys=[{key:'before',handles:await handles(),url:await url()}];
@@ -119,8 +120,9 @@ try{
     const draft='[...document.querySelectorAll(".va-banner[data-kind=warning]")].find(b=>b.textContent.startsWith("저장하지 않은 편집 내용이 있습니다("))';
     await start(binary,files.hwpx);await wait(`${draft}!=null`);await screenshot(`${format}-hwp-draft`);
     await js(`[...${draft}.querySelectorAll("button")].find(b=>b.textContent==="버리기").click();return true;`);await wait('document.querySelector("dialog[open]") != null');await click('버리기');
-    await wait(`${draft}==null`);await collect();await stop();fs.writeFileSync(files.hwpx,hwpxOriginal);
+    await wait(`${draft}==null`);await collect();await stop();
     results.push(`${format}: an HWP draft survives a restart as a read-view banner, and 버리기 drops it`);
+    }finally{fs.writeFileSync(files.hwpx,hwpxOriginal);}
     await start(binary,files.pcd);await wait('document.querySelector(".va3d-status")?.textContent.includes("점 8")');await screenshot(`${format}-cloud`);await collect();await stop();results.push(`${format}: native PCD load and GPU canvas`);
     await start(binary,files.stl);await wait('document.querySelector(".va3d-status")?.textContent.includes("삼각형")');await screenshot(`${format}-mesh`);await collect();
     // Export through the real GTK file chooser in this isolated Xvfb desktop.

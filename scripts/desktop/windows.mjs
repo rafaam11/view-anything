@@ -53,7 +53,8 @@ try {
   }
   results.push('ShellExecuteEx registered Open With for spaced/Korean TXT, PNG, PDF, PCD, DOCX and HWPX');
   // HWP edit mode: keys typed into the studio frame, Ctrl+S over the file with one backup, 편집 끝내기, and the text in a reopened window.
-  {
+  // The fixture goes back as it was however the block ends.
+  try{
     const p=pages.hwpx,frame='iframe[title="한글 편집"]',f=p.frameLocator(frame),input=f.getByLabel('문서 편집 입력',{exact:true});
     await p.getByRole('button',{name:'편집',exact:true}).click();const studio=await (await p.locator(frame).elementHandle()).contentFrame();
     await studio.waitForFunction(()=>window.rhwpStudio?.host?.sourceFormat()==='hwpx'&&document.querySelector('#scroll-content canvas.document-page-canvas')!==null,null,{timeout:60000});
@@ -72,8 +73,8 @@ try {
     await p.locator(frame).waitFor({state:'detached'});await p.locator('.hwp-text',{hasText:'VAEDIT'}).first().waitFor();
     const a=config.bundle.fileAssociations.find(a=>a.ext.includes('hwpx')),opened=context.waitForEvent('page');ps('open',['-File',files.hwpx,'-Class',a.name]);const reopened=watch(await opened);
     await reopened.locator('.hwp-text',{hasText:'VAEDIT'}).first().waitFor();await reopened.screenshot({path:path.join(evidence,'installed-hwp-reopen.png')});
-    fs.writeFileSync(files.hwpx,hwpxOriginal);results.push(`HWPX edit mode: keys typed in the studio frame, Ctrl+S saved over the file with one backup (${before} to ${before+1}), 편집 끝내기 and a reopened window show the text`);
-  }
+    results.push(`HWPX edit mode: keys typed in the studio frame, Ctrl+S saved over the file with one backup (${before} to ${before+1}), 편집 끝내기 and a reopened window show the text`);
+  }finally{fs.writeFileSync(files.hwpx,hwpxOriginal);}
   const text=pages.txt;await text.getByRole('button',{name:'편집',exact:true}).click();await text.getByLabel('텍스트 내용').fill('unsaved update test\n');
   await first.getByRole('button',{name:'재시작',exact:true}).click();const dialog=first.locator('.va-update-dialog');await dialog.waitFor();await dialog.getByText('저장하지 않은 변경과 진행 중인 작업은 사라집니다. 저장하려면 취소하세요.',{exact:true}).waitFor();
   assert.equal(await text.locator('#app').getAttribute('inert'),'');

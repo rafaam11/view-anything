@@ -17,12 +17,21 @@ const FILE_MENU: readonly { command: VaFileCommand | "print"; label: string; sho
   { command: "finish", label: HWP_FINISH },
 ];
 
-export function installHost(deps: VaDeps): VaHost {
+/**
+ * Whether the studio can print where it runs. WebKitGTK shows no print dialog for the studio frame's
+ * window.print(), so on Linux (but not Android) there is no print item or key (design spec §6).
+ */
+export function printSupported(userAgent: string): boolean {
+  return !userAgent.includes("Linux") || userAgent.includes("Android");
+}
+
+export function installHost(deps: VaDeps, userAgent = window.navigator.userAgent): VaHost {
   const { automation, eventBus, wasm } = deps;
   let current: VaHostHandler | null = null;
+  const menu = printSupported(userAgent) ? FILE_MENU : FILE_MENU.filter((item) => item.command !== "print");
 
   // Each item goes on top of the menu, so the last one goes in first.
-  for (const { command, label, shortcut } of [...FILE_MENU].reverse()) {
+  for (const { command, label, shortcut } of [...menu].reverse()) {
     const id = `ext:va-${command}` as const;
     automation.registerCommand({
       id,

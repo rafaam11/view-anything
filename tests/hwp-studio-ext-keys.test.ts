@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { VaHostHandler } from "../src/office/hwp/studio-ext/contract";
 import { CHORD, captionCommand, installKeys, registerCaption } from "../src/office/hwp/studio-ext/keys";
 import { HWP_CAPTION } from "../src/ui/strings";
-import { type FakeAutomation, fakeAutomation } from "./studio-fakes";
+import { type FakeAutomation, fakeAutomation, LINUX_UA, WINDOWS_UA } from "./studio-fakes";
 
 type Press = {
   code: string;
@@ -48,7 +48,7 @@ beforeEach(() => {
   handler = fakeHandler();
   passed = [];
   document.addEventListener("keydown", onDocument, true);
-  dispose = installKeys(window, { automation, handler: () => handler });
+  dispose = installKeys(window, { automation, handler: () => handler, userAgent: WINDOWS_UA });
 });
 
 afterEach(() => {
@@ -90,6 +90,24 @@ test("a file key is taken even when its command cannot run", () => {
   expect(e.defaultPrevented).toBe(true);
   expect(passed).toEqual([]);
   expect(ids()).toEqual([]);
+});
+
+test.each([
+  ["Linux (WebKitGTK)", LINUX_UA, false],
+  ["Windows (WebView2)", WINDOWS_UA, true],
+])("Ctrl+P and Alt+P are print keys only where printing works: %s", (_, userAgent, print) => {
+  dispose();
+  dispose = installKeys(window, { automation, handler: () => handler, userAgent });
+  const ctrl = press({ code: "KeyP", key: "p", ctrlKey: true });
+  const alt = press({ code: "KeyP", key: "p", altKey: true });
+  expect([ctrl.defaultPrevented, alt.defaultPrevented]).toEqual([print, print]);
+  const printed = print ? ["ext:va-print", "ext:va-print"] : [];
+  expect(ids()).toEqual(printed);
+  // Elsewhere they go on to the studio like any key not taken here.
+  expect(passed).toEqual(print ? [] : ["KeyP", "KeyP"]);
+  // The other file keys stay.
+  expect(press({ code: "KeyS", key: "s", ctrlKey: true }).defaultPrevented).toBe(true);
+  expect(ids()).toEqual([...printed, "ext:va-save"]);
 });
 
 test("a held file key is taken but runs once", () => {

@@ -1,11 +1,11 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { fileCommandOf, VA_EXT_MARKER, type VaHostHandler } from "../src/office/hwp/studio-ext/contract";
-import { installHost } from "../src/office/hwp/studio-ext/host";
+import { installHost, printSupported } from "../src/office/hwp/studio-ext/host";
 import { installVa } from "../src/office/hwp/studio-ext/index";
 import { installLinkShim } from "../src/office/hwp/studio-ext/links";
 import { HWP_CAPTION } from "../src/ui/strings";
-import { fakeDeps } from "./studio-fakes";
+import { fakeDeps, LINUX_UA, WINDOWS_UA } from "./studio-fakes";
 
 type StudioGlobal = { rhwpStudio?: { host?: unknown } };
 
@@ -121,7 +121,7 @@ test("each file command runs its own name", () => {
 
 test("print asks the studio's print-to-pdf and never goes through the handler", () => {
   const { automation, ...rest } = fakeDeps();
-  const host = installHost({ automation, ...rest });
+  const host = installHost({ automation, ...rest }, WINDOWS_UA);
   expect(automation.isEnabled("ext:va-print")).toBe(false);
 
   const handler = fakeHandler();
@@ -141,7 +141,7 @@ test("print asks the studio's print-to-pdf and never goes through the handler", 
 
 test("the file menu starts with the app's commands, labels and shortcuts", () => {
   const { automation, ...rest } = fakeDeps();
-  installHost({ automation, ...rest });
+  installHost({ automation, ...rest }, WINDOWS_UA);
   expect(automation.menuOrder("file").slice(0, 6)).toEqual([
     "ext:va-open",
     "ext:va-save",
@@ -162,6 +162,24 @@ test("the file menu starts with the app's commands, labels and shortcuts", () =>
   expect(automation.label("ext:va-save-as")).toBe("다른 이름으로 저장…");
   expect(automation.label("ext:va-open-backups")).toBe("백업 폴더 열기");
   expect(automation.label("ext:va-finish")).toBe("편집 끝내기");
+});
+
+test("printSupported is false on Linux only, not on Windows or Android", () => {
+  expect(printSupported(LINUX_UA)).toBe(false);
+  expect(printSupported(WINDOWS_UA)).toBe(true);
+  expect(printSupported("Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36")).toBe(true);
+});
+
+test.each([
+  ["Linux (WebKitGTK)", LINUX_UA, false],
+  ["Windows (WebView2)", WINDOWS_UA, true],
+])("the print command and its menu item exist only where printing works: %s", (_, userAgent, print) => {
+  const { automation, ...rest } = fakeDeps();
+  installHost({ automation, ...rest }, userAgent);
+  expect(automation.listCommands().some((c) => c.id === "ext:va-print")).toBe(print);
+  expect(automation.menuOrder("file").includes("ext:va-print")).toBe(print);
+  const app = ["ext:va-open", "ext:va-save", "ext:va-save-as", "ext:va-open-backups", "ext:va-finish"];
+  expect(automation.menuOrder("file").filter((id) => id !== "ext:va-print").slice(0, 6)).toEqual([...app, "file:new-doc"]);
 });
 
 test("fileCommandOf names the five file commands only", () => {

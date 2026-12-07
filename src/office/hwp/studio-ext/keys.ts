@@ -4,6 +4,7 @@
 // jamo or "Process".
 import { HWP_CAPTION } from "../../../ui/strings";
 import type { AutomationLike, EditorContextLike, VaHostHandler } from "./contract";
+import { printSupported } from "./host";
 
 /** Ctrl+N, then one of these (Ctrl may still be down; Shift or Alt makes it another key). No time limit. */
 export const CHORD: Readonly<Record<string, string>> = Object.freeze({
@@ -19,7 +20,11 @@ export const CHORD: Readonly<Record<string, string>> = Object.freeze({
 });
 const CHORD_KEYS = new Map(Object.entries(CHORD));
 
-/** File keys: always taken, wherever the focus is, even when the command cannot run now. */
+/**
+ * File keys: always taken, wherever the focus is, even when the command cannot run now. The print
+ * keys only where the studio can print (printSupported): elsewhere they go on to the studio, whose
+ * Ctrl+P names its file:print, which the embedded studio does not register.
+ */
 const FILE_KEYS = new Map([
   ["Ctrl+KeyS", "ext:va-save"],
   ["Alt+KeyS", "ext:va-save"],
@@ -154,12 +159,15 @@ function inOtherInput(target: EventTarget | null): boolean {
   return target instanceof HTMLElement && target.isContentEditable;
 }
 
-/** Takes the keys on `win` until the returned function is called. */
+/** Takes the keys on `win` until the returned function is called. `userAgent` defaults to win's. */
 export function installKeys(
   win: Window,
-  env: { automation: AutomationLike; handler(): VaHostHandler | null },
+  env: { automation: AutomationLike; handler(): VaHostHandler | null; userAgent?: string },
 ): () => void {
   const { automation } = env;
+  const fileKeys = printSupported(env.userAgent ?? win.navigator.userAgent)
+    ? FILE_KEYS
+    : new Map([...FILE_KEYS].filter(([, id]) => id !== "ext:va-print"));
   /** The last keydown was part of an IME composition. */
   let composing = false;
   /** A file command pressed mid-composition, and its timer. */
@@ -252,7 +260,7 @@ export function installKeys(
     }
 
     const combo = comboOf(e);
-    const file = FILE_KEYS.get(combo);
+    const file = fileKeys.get(combo);
     if (file || combo === ALT_V) {
       consume(e);
       if (e.repeat) return;
