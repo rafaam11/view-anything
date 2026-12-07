@@ -22,10 +22,12 @@ const studioBuild = join(fileURLToPath(new URL(".", import.meta.url)), "build", 
  */
 function hwpStudio(): Plugin {
   let outDir = "";
+  let building = false;
   return {
     name: "va-hwp-studio",
     configResolved(config) {
       outDir = resolve(config.root, config.build.outDir);
+      building = config.command === "build";
     },
     configureServer(server) {
       server.middlewares.use((req, res, next) => {
@@ -42,6 +44,8 @@ function hwpStudio(): Plugin {
       });
     },
     closeBundle() {
+      // Vite also runs closeBundle when the dev server (and Vitest's) shuts down.
+      if (!building) return;
       if (!existsSync(join(studioBuild, "index.html"))) {
         throw new Error(`${studioBuild} is missing; run \`npm run build:studio\` before the app build`);
       }
