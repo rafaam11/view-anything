@@ -16,7 +16,10 @@ vi.mock("../src/platform", () => ({ platform: {
   setWindowTitle: async () => {},
   confirmDiscard: async () => true,
 } }));
+// The edit chunk fails to load, as it would when its file is missing: only the 편집 button imports it.
+vi.mock("../src/office/hwp/edit/edit-mode", () => { throw new Error("the edit chunk is missing"); });
 import viewer, { COPIED_ALL, COPY_EMPTY, COPY_STOPPED, ENGINE_STOPPED, failureMessage, PAGE_FAILED, readView } from "../src/office/hwp/viewer";
+import { HWP_EDIT, HWP_EDIT_FAILED } from "../src/ui/strings";
 
 const A4: PageSize = { width: 793.7, height: 1122.5 };
 const CFB = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1];
@@ -471,6 +474,24 @@ test("an engine that stops leaves a banner and asks nothing more", async () => {
   expect(second.w.crash("RangeError: Maximum call stack size exceeded")).toBe(true);
   expect(second.root.querySelector<HTMLElement>(".va-banner")!.hidden).toBe(false);
   expect(second.w.terminated).toBe(true);
+});
+
+test("an edit chunk that cannot be loaded is reported and the read view comes back", async () => {
+  const { root, w } = await open([A4, A4]);
+  const edit = [...root.querySelectorAll("button")].find(b => b.textContent === HWP_EDIT)!;
+  edit.click();
+  await vi.waitFor(() => expect(root.querySelector(".hwp-pages")).not.toBeNull());
+  expect(state.alerts).toHaveLength(1);
+  // Vitest wraps the factory's error in its own message, so only the prefix is checked.
+  expect(state.alerts[0].startsWith(`${HWP_EDIT_FAILED} `)).toBe(true);
+  expect(w.terminated).toBe(true);
+  expect(FakeWorker.all).toHaveLength(2);
+  expect(worker().terminated).toBe(false);
+  const reopened = worker().sent.find(m => m.type === "open");
+  expect(reopened?.type === "open" && new Uint8Array(reopened.bytes)).toEqual(state.bytes);
+  expect(root.querySelectorAll(".hwp-scroll")).toHaveLength(1);
+  expect(root.querySelector("header")!.hidden).toBe(false);
+  expect(root.querySelector(".hwp-edit")).toBeNull();
 });
 
 test("closing the window ends the worker", async () => {

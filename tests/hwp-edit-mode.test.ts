@@ -12,6 +12,8 @@ const state = vi.hoisted(() => ({
   titles: [] as string[],
   asked: [] as [string, string | undefined][],
   answer: true,
+  /** Takes the place of `answer` when set: a question left open, or one that fails. */
+  decide: null as null | (() => Promise<boolean>),
   opened: [] as string[],
   close: null as null | (() => Promise<boolean>),
 }));
@@ -22,7 +24,7 @@ vi.mock("../src/platform", () => ({ platform: {
   alert: async (message: string) => { state.alerts.push(message); },
   copyText: async () => {},
   setWindowTitle: async (title: string) => { state.titles.push(title); },
-  confirmDiscard: async (text: string, label?: string) => { state.asked.push([text, label]); return state.answer; },
+  confirmDiscard: async (text: string, label?: string) => { state.asked.push([text, label]); return state.decide ? state.decide() : state.answer; },
   onCloseRequested: async (allow: () => Promise<boolean>) => { state.close = allow; },
 } }));
 vi.mock("@rhwp/core/rhwp_bg.wasm?url", () => ({ default: "/assets/rhwp_bg-T.wasm" }));
@@ -137,8 +139,8 @@ async function edit(file = "sample.hwpx", bytes = SAMPLE) {
 }
 
 beforeEach(() => {
-  Object.assign(state, { size: -1, alerts: [], titles: [], asked: [], answer: true, opened: [], close: null });
-  Object.assign(studio, { log: [], fail: null, answer: studio.loaded, calls: [], wasmUrl: "", disposed: 0 });
+  Object.assign(state, { size: -1, alerts: [], titles: [], asked: [], answer: true, decide: null, opened: [], close: null });
+  Object.assign(studio, { log: [], hosts: [], fail: null, answer: studio.loaded, calls: [], wasmUrl: "", disposed: 0 });
   FakeWorker.all = [];
   FakeWorker.reply = { type: "opened", format: "hwpx", pages: [A4] };
   localStorage.clear();
@@ -334,4 +336,125 @@ test("편집 끝내기 goes back to the read view; unsaved changes are discarded
   expect(state.titles.at(-1)).toBe("sample.hwpx");
   expect(FakeWorker.all.at(-1)!.document).toEqual(SAMPLE);
   expect(updateDirty()).toBe(false);
+});
+
+test("편집 끝내기 lets go of the theme watch, the dirty listener and the studio's handler", async () => {
+  const { el } = await edit();
+  const studioHost = host();
+  expect(studioHost.listeners.size).toBe(1);
+  handler().run("finish");
+  await vi.waitFor(() => { expect(el.querySelector(".hwp-pages")).not.toBeNull(); });
+  expect(studio.log).toEqual(["seed:system", "connect", "ready", "loadFile", "watchTheme", "unwatchTheme"]);
+  expect(studioHost.listeners.size).toBe(0);
+  expect(studioHost.current).toBeNull();
+  expect(studio.disposed).toBe(1);
+  const titles = state.titles.length;
+  studioHost.set(true); // a studio that still talks after it was taken out changes nothing
+  expect(state.titles).toHaveLength(titles);
+  expect(updateDirty()).toBe(false);
+});
+
+test("a second 편집 끝내기 while the question is open asks nothing more and goes back once", async () => {
+  const { el } = await edit();
+  host().set(true);
+  let answer!: (discard: boolean) => void;
+  state.decide = () => new Promise<boolean>(resolve => { answer = resolve; });
+  handler().run("finish");
+  handler().run("finish");
+  await settle();
+  expect(state.asked).toEqual([[DISCARD, undefined]]);
+  answer(true);
+  await vi.waitFor(() => { expect(el.querySelector(".hwp-pages")).not.toBeNull(); });
+  await settle();
+  expect(el.querySelectorAll(".hwp-pages")).toHaveLength(1);
+  expect(FakeWorker.all).toHaveLength(2);
+  expect(studio.disposed).toBe(1);
+});
+
+test("leave() shares the question in progress, and asks again after a no", async () => {
+  const root = document.createElement("div"); document.body.append(root);
+  const exits: unknown[] = [];
+  const session = await enterEdit(root, { path: "C:\\a.hwpx", name: "a.hwpx", bytes: SAMPLE, format: "hwpx", onExit: next => exits.push(next) });
+  host().set(true);
+  let answer!: (discard: boolean) => void;
+  state.decide = () => new Promise<boolean>(resolve => { answer = resolve; });
+  const first = session.leave();
+  expect(session.leave()).toBe(first);
+  await settle();
+  expect(state.asked).toHaveLength(1);
+  answer(false);
+  expect(await first).toBe(false);
+  expect(session.dirty).toBe(true);
+
+  const again = session.leave();
+  expect(again).not.toBe(first);
+  await settle();
+  expect(state.asked).toHaveLength(2);
+  answer(true);
+  expect(await again).toBe(true);
+  expect(exits).toEqual([{ path: "C:\\a.hwpx", name: "a.hwpx", bytes: SAMPLE }]);
+  expect(await session.leave()).toBe(true);
+  expect(state.asked).toHaveLength(2);
+});
+
+test("a question on 편집 끝내기 that fails is reported, and the editor stays", async () => {
+  const { el, frame } = await edit();
+  host().set(true);
+  state.decide = () => Promise.reject(new Error("the dialog did not open"));
+  handler().run("finish");
+  await vi.waitFor(() => { expect(state.alerts).toEqual(["the dialog did not open"]); });
+  expect(frame.isConnected).toBe(true);
+  expect(el.querySelector(".hwp-pages")).toBeNull();
+
+  state.decide = null;
+  handler().run("finish");
+  await vi.waitFor(() => { expect(el.querySelector(".hwp-pages")).not.toBeNull(); });
+  expect(frame.isConnected).toBe(false);
+});
+
+test("an exit that fails after the editor is taken out is reported", async () => {
+  const root = document.createElement("div"); document.body.append(root);
+  await enterEdit(root, { path: "C:\\a.hwpx", name: "a.hwpx", bytes: SAMPLE, format: "hwpx", onExit() { throw new Error("no read view"); } });
+  handler().run("finish");
+  await vi.waitFor(() => { expect(state.alerts).toEqual(["no read view"]); });
+  expect(studio.disposed).toBe(1);
+  expect(root.querySelector(".hwp-edit")).toBeNull();
+});
+
+test("편집 opens again after 편집 끝내기, and the window guards follow the new editor", async () => {
+  const { el, button, bar } = await edit();
+  const first = host();
+  handler().run("finish");
+  await vi.waitFor(() => { expect(el.querySelector(".hwp-pages")).not.toBeNull(); });
+  expect(FakeWorker.all).toHaveLength(2);
+
+  button.click();
+  await vi.waitFor(() => { expect(studio.log.filter(m => m === "watchTheme")).toHaveLength(2); });
+  await settle();
+  const second = host();
+  expect(second).not.toBe(first);
+  expect(second.current).not.toBeNull();
+  expect(FakeWorker.all).toHaveLength(2); // the editor starts no engine worker of its own
+  expect(FakeWorker.all[1].terminated).toBe(true);
+  expect(el.querySelectorAll("iframe")).toHaveLength(1);
+  expect(el.querySelectorAll(".hwp-edit")).toHaveLength(1);
+  expect(el.querySelector(".hwp-scroll")).toBeNull();
+  expect(bar.hidden).toBe(true);
+  const loads = studio.calls.filter(c => c.method === "loadFile");
+  expect(loads).toHaveLength(2);
+  expect((loads[1].params as { data: Uint8Array }).data).toEqual(SAMPLE);
+
+  first.set(true); // the first studio is gone: its changes reach nothing
+  expect(updateDirty()).toBe(false);
+  expect(state.titles.at(-1)).toBe("sample.hwpx");
+  second.set(true);
+  expect(updateDirty()).toBe(true);
+  expect(state.titles.at(-1)).toBe("● sample.hwpx");
+  state.answer = false;
+  expect(await state.close!()).toBe(false);
+  expect(state.asked).toEqual([[DISCARD_CLOSE, "닫기"]]);
+  state.answer = true;
+  expect(await state.close!()).toBe(true);
+  expect(studio.disposed).toBe(2);
+  expect(el.querySelector("iframe")).toBeNull();
 });

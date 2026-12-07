@@ -4,7 +4,7 @@
 import wasmUrl from "@rhwp/core/rhwp_bg.wasm?url";
 import { platform } from "../../../platform";
 import { currentMode } from "../../../theme";
-import { DISCARD, HWP_HWP3_SAVE_AS } from "../../../ui/strings";
+import { DISCARD, errorMessage, HWP_HWP3_SAVE_AS } from "../../../ui/strings";
 import { openExternalLink } from "../../links";
 import type { HwpContainer } from "../guard";
 import type { VaHostHandler } from "../studio-ext/contract";
@@ -76,18 +76,30 @@ export async function enterEdit(root: HTMLElement, o: EditOptions): Promise<Edit
     conn?.dispose();
     container.remove();
   };
-  const leave = async () => {
-    if (closed) return true;
+  const finish = async () => {
     if (dirty && !await platform.confirmDiscard(DISCARD)) return false;
+    // The window may have closed while the question was open.
     if (closed) return true;
     dispose();
     o.onExit({ path: o.path, name: o.name, bytes: o.bytes });
     return true;
   };
+  /** The leave in progress: a second 편집 끝내기 while its question is open gets the same answer. */
+  let leaving: Promise<boolean> | null = null;
+  const leave = (): Promise<boolean> => {
+    if (closed) return Promise.resolve(true);
+    if (!leaving) {
+      const current = finish();
+      const done = () => { if (leaving === current) leaving = null; };
+      current.then(done, done);
+      leaving = current;
+    }
+    return leaving;
+  };
   const handler: VaHostHandler = {
     run(c) {
       // Saving and opening come with the file commands; until then only 편집 끝내기 does anything.
-      if (live && c === "finish") void leave();
+      if (live && c === "finish") leave().catch(e => { void platform.alert(errorMessage(e)).catch(() => {}); });
     },
     appKey() {},
     openExternal: href => openExternalLink(href),
