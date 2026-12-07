@@ -5,6 +5,8 @@ import { layoutPages, PADDING } from "../src/office/hwp/schedule";
 
 const state = vi.hoisted(() => ({
   bytes: new Uint8Array(), size: -1, opened: [] as string[], alerts: [] as string[], copied: [] as string[], copyFails: false,
+  /** The discard questions asked, and the answer they get. */
+  discards: [] as [string, string | undefined][], discardAnswer: true,
 }));
 vi.mock("../src/platform", () => ({ platform: {
   fileSize: async () => state.size >= 0 ? state.size : state.bytes.length,
@@ -14,7 +16,7 @@ vi.mock("../src/platform", () => ({ platform: {
   copyText: async (text: string) => { if (state.copyFails) throw new Error("클립보드를 열 수 없습니다"); state.copied.push(text); },
   onCloseRequested: async () => {},
   setWindowTitle: async () => {},
-  confirmDiscard: async () => true,
+  confirmDiscard: async (text: string, label?: string) => { state.discards.push([text, label]); return state.discardAnswer; },
 } }));
 // The edit chunk fails to load, as it would when its file is missing: only the 편집 button imports it.
 vi.mock("../src/office/hwp/edit/edit-mode", () => { throw new Error("the edit chunk is missing"); });
@@ -43,7 +45,7 @@ vi.mock("../src/ui/dialog", async importOriginal => ({
 import { sha256Hex } from "../src/office/hwp/edit/hash";
 import { recordDraft } from "../src/office/hwp/edit/recovery";
 import viewer, { COPIED_ALL, COPY_EMPTY, COPY_STOPPED, ENGINE_STOPPED, failureMessage, PAGE_FAILED, readView } from "../src/office/hwp/viewer";
-import { HWP_EDIT, HWP_EDIT_FAILED } from "../src/ui/strings";
+import { HWP_DRAFT_DISCARD, HWP_EDIT, HWP_EDIT_FAILED } from "../src/ui/strings";
 
 const A4: PageSize = { width: 793.7, height: 1122.5 };
 const CFB = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1];
@@ -114,6 +116,7 @@ async function open(pages: PageSize[] = Array(10).fill(A4)) {
 
 beforeEach(() => {
   state.size = -1; state.opened = []; state.alerts = []; state.copied = []; state.copyFails = false;
+  state.discards = []; state.discardAnswer = true;
   FakeWorker.all = []; FakeWorker.throws = false;
   box.width = 900; box.height = 600;
   Object.assign(drafts, { rows: {}, deleted: [], dialogs: [], answer: null });
@@ -531,7 +534,7 @@ const draftBannerIn = (root: HTMLElement) =>
   [...root.querySelectorAll<HTMLElement>('.va-banner[data-kind="warning"]')].find(b => b.textContent?.includes(DRAFT_FOUND)) ?? null;
 const editButton = (root: HTMLElement) => [...root.querySelectorAll("button")].find(b => b.textContent === HWP_EDIT)!;
 
-test("a draft a window left behind is offered over the read view, and 버리기 deletes it", async () => {
+test("a draft a window left behind is offered over the read view, and 버리기 deletes it once confirmed", async () => {
   await leaveDraft();
   const { root } = await open();
   await vi.waitFor(() => expect(draftBannerIn(root)).not.toBeNull());
@@ -539,8 +542,20 @@ test("a draft a window left behind is offered over the read view, and 버리기 
   expect(banner.hidden).toBe(false);
   const buttons = [...banner.querySelectorAll("button")];
   expect(buttons.map(b => b.textContent)).toEqual(["복구", "버리기"]);
+  // 취소 (or Esc): the draft, its entry and the banner stay.
+  state.discardAnswer = false;
+  buttons[1].click();
+  await vi.waitFor(() => expect(state.discards).toEqual([[HWP_DRAFT_DISCARD, undefined]]));
+  await new Promise(r => setTimeout(r, 20));
+  expect(drafts.deleted).toEqual([]);
+  expect(drafts.rows.d1).toBeDefined();
+  expect(localStorage.getItem("va.hwp.drafts.v1:d1")).not.toBeNull();
+  expect(banner.isConnected).toBe(true);
+  // 버리기: asked again, then deleted.
+  state.discardAnswer = true;
   buttons[1].click();
   await vi.waitFor(() => expect(drafts.deleted).toEqual(["d1"]));
+  expect(state.discards).toHaveLength(2);
   expect(banner.isConnected).toBe(false);
   expect(localStorage.getItem("va.hwp.drafts.v1:d1")).toBeNull();
   // Without a draft, 편집 asks nothing.

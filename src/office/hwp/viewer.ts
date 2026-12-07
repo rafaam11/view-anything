@@ -9,7 +9,8 @@ import { documentBar } from "../../ui/chrome";
 import { showDialog } from "../../ui/dialog";
 import { textButton } from "../../ui/icons";
 import {
-  DISCARD_CLOSE, errorMessage, HWP_DISCARD_EDIT, HWP_DRAFT_FOUND, HWP_EDIT, HWP_EDIT_FAILED, HWP_EDIT_TITLE, HWP_RECOVER,
+  DISCARD_CLOSE, errorMessage, HWP_DISCARD_EDIT, HWP_DRAFT_DISCARD, HWP_DRAFT_FOUND, HWP_EDIT, HWP_EDIT_FAILED, HWP_EDIT_TITLE,
+  HWP_RECOVER,
 } from "../../ui/strings";
 import { toast } from "../../ui/toast";
 import { registerUpdateGuard } from "../../update/guard";
@@ -278,7 +279,15 @@ const viewer: Viewer = {
       notice?.remove(); notice = null;
       if (!found || session) return;
       const f = found;
-      notice = draftBanner(f, { recover: () => { void enter(f); }, discard: () => { void dropFound(); } });
+      notice = draftBanner(f, {
+        recover: () => { void enter(f); },
+        // The draft is the only copy of those edits: asked first, 취소 the safe answer.
+        discard: () => {
+          platform.confirmDiscard(HWP_DRAFT_DISCARD)
+            .then(ok => ok ? dropFound() : undefined)
+            .catch(e => report(errorMessage(e)));
+        },
+      });
       bar.after(notice);
     };
     const dropFound = async () => {

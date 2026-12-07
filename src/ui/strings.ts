@@ -60,6 +60,8 @@ export const HWP_DRAFT_FOUND = (time: string, changed: boolean) =>
   `저장하지 않은 편집 내용이 있습니다(${time}).${changed ? " 그 뒤 파일이 바뀌었습니다." : ""}`;
 export const HWP_RECOVER = "복구";
 export const HWP_DISCARD_EDIT = "버리고 편집";
+/** The banner's 버리기 asks this first (confirmDiscard, 버리기). */
+export const HWP_DRAFT_DISCARD = "저장하지 않은 편집 내용을 버릴까요? 버리면 복구할 수 없습니다.";
 
 /** An error as a sentence: its message, without the "Error: " prefix String(e) adds. */
 export function errorMessage(e: unknown): string {
