@@ -18,11 +18,13 @@ for (const key of ["csp", "devCsp"] as const) {
     expect(tokens(csp["worker-src"]).sort()).toEqual(["'self'", "blob:"]);
     const connect = tokens(csp["connect-src"]);
     for (const t of ["ipc:", "http://ipc.localhost", "asset:", "http://asset.localhost"]) expect(connect).toContain(t);
+    expect(connect).toContain("'self'");
     expect(connect).not.toContain("*");
     expect(connect).not.toContain("https:");
     expect(csp["style-src"]).toBe("'self' 'unsafe-inline'");
     expect(csp["img-src"]).toBe("'self' asset: http://asset.localhost https: data: blob:");
-    expect(csp["font-src"]).toBe("'self' data:");
+    expect(csp["font-src"]).toBe("'self' data: blob:");
+    expect(csp["frame-src"]).toBe("'self'");
   });
 }
 

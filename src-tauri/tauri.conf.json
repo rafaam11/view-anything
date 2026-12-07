@@ -18,18 +18,20 @@
         "script-src": "'self' 'wasm-unsafe-eval'",
         "style-src": "'self' 'unsafe-inline'",
         "img-src": "'self' asset: http://asset.localhost https: data: blob:",
-        "font-src": "'self' data:",
-        "connect-src": "ipc: http://ipc.localhost asset: http://asset.localhost",
-        "worker-src": "'self' blob:"
+        "font-src": "'self' data: blob:",
+        "connect-src": "'self' ipc: http://ipc.localhost asset: http://asset.localhost",
+        "worker-src": "'self' blob:",
+        "frame-src": "'self'"
       },
       "devCsp": {
         "default-src": "'self'",
         "script-src": "'self' 'wasm-unsafe-eval'",
         "style-src": "'self' 'unsafe-inline'",
         "img-src": "'self' asset: http://asset.localhost https: data: blob:",
-        "font-src": "'self' data:",
-        "connect-src": "ipc: http://ipc.localhost asset: http://asset.localhost ws://localhost:1420 ws://localhost:1421",
-        "worker-src": "'self' blob:"
+        "font-src": "'self' data: blob:",
+        "connect-src": "'self' ipc: http://ipc.localhost asset: http://asset.localhost ws://localhost:1420 ws://localhost:1421",
+        "worker-src": "'self' blob:",
+        "frame-src": "'self'"
       },
       "dangerousDisableAssetCspModification": [
         "style-src"
