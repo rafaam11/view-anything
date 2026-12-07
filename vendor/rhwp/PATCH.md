@@ -6,6 +6,7 @@
 - 가지치기: `e2e/`, `tests/`, `public/samples`, `public/rhwp*`(wasm 글루), upstream의 `vite.config`·`package.json`·`tsconfig`, `*.test.*`.
   `rhwp-studio/public/fonts`는 upstream에서 `assets/fonts`로 가는 심볼릭 링크라서 실제 폴더(69개)로 풀어 둔다.
   `src/renderer/square_gradient.sksl`은 `canvaskit-renderer.ts`가 가져오므로 함께 둔다.
+  `rhwp-studio/src/ai`(AI 도우미)도 `scripts/vendor-rhwp-studio.mjs`가 뺀다. 앱의 studio 빌드가 `__RHWP_AI__`를 false로 정의하고 `@anthropic-ai/*`를 빈 스텁으로 바꿔 AI 도우미를 싣지 않기 때문이다.
 - `@wasm/rhwp.js`, `@rhwp/hwpctrl/studio-plugin`, `@va-studio-ext` 별칭은 vendor 트리가 아니라 앱의 studio 빌드 설정이 정한다.
 
 | 번호 | 파일 | 이유 | upstream 제안 |
