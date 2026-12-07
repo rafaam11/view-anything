@@ -48,6 +48,11 @@ export const HWP_UNVERIFIED = "확인하지 못한 파일입니다";
 export const HWP_LOSS_CONFIRM = "다음 내용이 빠진 채 저장됩니다.";
 export const HWP_SAVE_ANYWAY = "그래도 저장";
 export const HWP_SAVE_AS_TYPE = "HWP 또는 HWPX 파일로만 저장할 수 있습니다.";
+/** The 다른 이름으로 저장 dialog's title, and the name of its file type. */
+export const HWP_SAVE_AS_TITLE = "다른 이름으로 저장";
+export const HWP_FILE_TYPE = "한글 문서";
+/** A save that still needed the editor after it was closed. */
+export const HWP_EDIT_CLOSED = "편집 화면이 닫혔습니다.";
 /** Why the editor's save and finish commands wait. */
 export const HWP_SAVING = "저장하는 중입니다";
 

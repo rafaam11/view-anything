@@ -26,6 +26,12 @@
       "allow": [
         {
           "path": "**"
+        },
+        {
+          "path": "$APPDATA/hwp-backups"
+        },
+        {
+          "path": "$APPDATA/hwp-backups/**"
         }
       ],
       "deny": [

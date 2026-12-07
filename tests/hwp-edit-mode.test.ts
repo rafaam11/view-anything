@@ -16,10 +16,32 @@ const state = vi.hoisted(() => ({
   decide: null as null | (() => Promise<boolean>),
   opened: [] as string[],
   close: null as null | (() => Promise<boolean>),
+  /** Backups asked for, as [key, name]. */
+  backups: [] as [string, string][],
+  /** Holds a backup until it settles; null lets it through at once. */
+  hold: null as null | Promise<void>,
+  /** The 다른 이름으로 저장 dialog; null when it is cancelled. */
+  pick: null as null | (() => Promise<string | null>),
+  /** Backup folders asked for (by key), and what was opened with the default app. */
+  dirs: [] as string[],
+  shown: [] as string[],
 }));
 vi.mock("../src/platform", () => ({ platform: {
   fileSize: async () => state.size >= 0 ? state.size : state.bytes.length,
   readFileRaw: async () => state.bytes.slice().buffer,
+  hwpBackup: async (key: string, name: string) => {
+    state.backups.push([key, name]);
+    await state.hold;
+    return `C:\\backups\\${key}\\${name}`;
+  },
+  writeFileChecked: async (_path: string, expected: Uint8Array, data: Uint8Array) => {
+    if (expected.length !== state.bytes.length || expected.some((b, i) => b !== state.bytes[i])) return false;
+    state.bytes = data.slice();
+    return true;
+  },
+  saveDialog: async () => state.pick ? state.pick() : null,
+  hwpBackupDir: async (key: string) => { state.dirs.push(key); return `C:\\backups\\${key}`; },
+  openWithDefaultApp: async (path: string) => { state.shown.push(path); },
   openExternal: async (url: string) => { state.opened.push(url); },
   alert: async (message: string) => { state.alerts.push(message); },
   copyText: async () => {},
@@ -42,6 +64,11 @@ const studio = vi.hoisted(() => {
     handler() { return this.current; }
     /** What the studio does when the document changes or is saved. */
     set(dirty: boolean) { this.dirty = dirty; for (const l of [...this.listeners]) l(dirty); }
+    /** A one-page document with nothing lost. */
+    exportWithReport(format: "hwp" | "hwpx") {
+      return { bytes: new Uint8Array([1, 2, 3]), contentLoss: { schemaVersion: 1, count: 0, losses: [], outputFormat: format } };
+    }
+    pageCount() { return 1; }
   }
   const loaded = (method: string): Promise<unknown> => Promise.resolve(method === "loadFile" ? { pageCount: 1 } : true);
   return {
@@ -86,11 +113,13 @@ vi.mock("../src/office/hwp/edit/studio-host", async importOriginal => {
   };
 });
 
+import { OPEN_EVENT } from "../src/open-route";
+import { backupKey } from "../src/office/hwp/edit/backup";
 import { EDIT_MAX_BYTES, ENTRY_TIMEOUT_MS, enterEdit } from "../src/office/hwp/edit/edit-mode";
 import { StudioConnectError } from "../src/office/hwp/edit/studio-host";
 import viewer from "../src/office/hwp/viewer";
 import { approveUpdateUnload, lockUpdateInput, updateDirty } from "../src/update/guard";
-import { DISCARD, DISCARD_CLOSE, HWP_EDIT_FAILED, HWP_HWP3_SAVE_AS } from "../src/ui/strings";
+import { DISCARD, DISCARD_CLOSE, HWP_BACKUP_FAILED, HWP_EDIT_FAILED, HWP_HWP3_SAVE_AS, HWP_SAVING } from "../src/ui/strings";
 
 const SAMPLE = new Uint8Array(readFileSync(resolve(__dirname, "fixtures/hwp/sample.hwpx")));
 const A4 = { width: 793.7, height: 1122.5 };
@@ -139,7 +168,10 @@ async function edit(file = "sample.hwpx", bytes = SAMPLE) {
 }
 
 beforeEach(() => {
-  Object.assign(state, { size: -1, alerts: [], titles: [], asked: [], answer: true, decide: null, opened: [], close: null });
+  Object.assign(state, {
+    size: -1, alerts: [], titles: [], asked: [], answer: true, decide: null, opened: [], close: null,
+    backups: [], hold: null, pick: null, dirs: [], shown: [],
+  });
   Object.assign(studio, { log: [], hosts: [], fail: null, answer: studio.loaded, calls: [], wasmUrl: "", disposed: 0 });
   FakeWorker.all = [];
   FakeWorker.reply = { type: "opened", format: "hwpx", pages: [A4] };
@@ -314,9 +346,118 @@ test("links the studio hands over open outside only when they are web or mail li
   expect(state.opened).toEqual(["https://a.example/"]);
 });
 
+/** A promise the test settles. */
+function deferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>(r => { resolve = r; });
+  return { promise, resolve };
+}
+const inert = (frame: Element) => frame.closest("[inert]") !== null;
+
+test("the editor takes no input while a save runs, and has the focus back after it", async () => {
+  const { frame } = await edit();
+  const focus = vi.spyOn(frame, "focus");
+  const hold = deferred();
+  state.hold = hold.promise;
+  host().set(true);
+  handler().run("save");
+  await vi.waitFor(() => { expect(state.backups).toHaveLength(1); });
+  const [key, name] = state.backups[0];
+  expect(key).toBe(await backupKey("C:\\docs\\sample.hwpx"));
+  expect(name).toMatch(/^sample\.\d{8}-\d{6}\.hwpx$/);
+  expect(inert(frame)).toBe(true);
+  expect(focus).not.toHaveBeenCalled();
+
+  hold.resolve();
+  await vi.waitFor(() => { expect(inert(frame)).toBe(false); });
+  expect(focus).toHaveBeenCalled();
+  expect(state.bytes).toEqual(new Uint8Array([1, 2, 3]));
+  expect(studio.calls.at(-1)).toMatchObject({ method: "notifySaved", params: { fileName: "sample.hwpx" } });
+  expect(state.alerts).toEqual([]);
+});
+
+test("the editor takes input again after a save that fails, throws or is cancelled", async () => {
+  const { frame } = await edit();
+  host().set(true);
+
+  // Fails: the backup cannot be made, so nothing is written.
+  const full = Promise.reject(new Error("disk full"));
+  full.catch(() => {});
+  state.hold = full;
+  handler().run("save");
+  expect(inert(frame)).toBe(true);
+  await vi.waitFor(() => { expect(state.alerts).toEqual([HWP_BACKUP_FAILED]); });
+  await settle();
+  expect(inert(frame)).toBe(false);
+  expect(state.bytes).toEqual(SAMPLE);
+
+  // Throws: the save dialog itself fails.
+  state.pick = async () => { throw new Error("the dialog did not open"); };
+  handler().run("save-as");
+  expect(inert(frame)).toBe(true);
+  await vi.waitFor(() => { expect(state.alerts.at(-1)).toBe("the dialog did not open"); });
+  await settle();
+  expect(inert(frame)).toBe(false);
+
+  // Cancelled in the save dialog.
+  state.pick = null;
+  handler().run("save-as");
+  expect(inert(frame)).toBe(true);
+  await settle();
+  expect(inert(frame)).toBe(false);
+});
+
+test("while a save runs, 저장, 다른 이름으로 저장 and 편집 끝내기 wait for it", async () => {
+  const { frame } = await edit();
+  const all = ["save", "save-as", "finish", "open", "open-backups"] as const;
+  expect(all.map(c => handler().disabledReason(c))).toEqual([null, null, null, null, null]);
+  const hold = deferred();
+  state.hold = hold.promise;
+  host().set(true);
+  handler().run("save");
+  await vi.waitFor(() => { expect(state.backups).toHaveLength(1); });
+  expect(all.map(c => handler().disabledReason(c))).toEqual([HWP_SAVING, HWP_SAVING, HWP_SAVING, null, null]);
+
+  let picked = 0;
+  state.pick = async () => { picked++; return null; };
+  handler().run("save");
+  handler().run("save-as");
+  handler().run("finish");
+  await settle();
+  expect(state.backups).toHaveLength(1);
+  expect(picked).toBe(0);
+  expect(state.asked).toEqual([]);
+  expect(frame.isConnected).toBe(true);
+
+  hold.resolve();
+  await vi.waitFor(() => { expect(handler().disabledReason("save")).toBeNull(); });
+  expect(all.map(c => handler().disabledReason(c))).toEqual([null, null, null, null, null]);
+});
+
+test("열기 goes to the app's open dialog", async () => {
+  await edit();
+  const seen: string[] = [];
+  const listener = (e: Event) => { seen.push(e.type); };
+  window.addEventListener(OPEN_EVENT, listener);
+  try {
+    handler().run("open");
+  } finally {
+    window.removeEventListener(OPEN_EVENT, listener);
+  }
+  expect(seen).toEqual([OPEN_EVENT]);
+});
+
+test("백업 폴더 열기 shows the folder of this document's backups", async () => {
+  await edit();
+  handler().run("open-backups");
+  const key = await backupKey("C:\\docs\\sample.hwpx");
+  await vi.waitFor(() => { expect(state.shown).toEqual([`C:\\backups\\${key}`]); });
+  expect(state.dirs).toEqual([key]);
+});
+
 test("편집 끝내기 goes back to the read view; unsaved changes are discarded only when confirmed", async () => {
   const { el, bar, frame } = await edit();
-  handler().run("save"); // the other file commands come later
+  handler().run("save"); // nothing changed, so nothing is saved and the editor stays
   await settle();
   expect(frame.isConnected).toBe(true);
 

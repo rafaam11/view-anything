@@ -7,7 +7,8 @@ import { platform } from "../../../platform";
 import { addRecent } from "../../../recent";
 import { currentMode } from "../../../theme";
 import {
-  DISCARD, errorMessage, HWP_HWP3_SAVE_AS, HWP_LOSS_CONFIRM, HWP_SAVE_ANYWAY, HWP_SAVING, HWP_UNVERIFIED,
+  DISCARD, errorMessage, HWP_EDIT_CLOSED, HWP_FILE_TYPE, HWP_HWP3_SAVE_AS, HWP_LOSS_CONFIRM, HWP_SAVE_ANYWAY,
+  HWP_SAVE_AS_TITLE, HWP_SAVING, HWP_UNVERIFIED,
 } from "../../../ui/strings";
 import { toast } from "../../../ui/toast";
 import { openExternalLink } from "../../links";
@@ -87,9 +88,9 @@ function saveIo(studio: () => StudioConnection, path: () => string): SaveIo {
     // Drafts come with recovery; until then there is none to delete.
     deleteDraft: async () => {},
     pickPath: (_name, format) => platform.saveDialog({
-      title: "다른 이름으로 저장",
+      title: HWP_SAVE_AS_TITLE,
       defaultPath: copyPath(path(), format),
-      filters: [{ name: "한글 문서", extensions: format === "hwpx" ? ["hwpx", "hwp"] : ["hwp", "hwpx"] }],
+      filters: [{ name: HWP_FILE_TYPE, extensions: format === "hwpx" ? ["hwpx", "hwp"] : ["hwp", "hwpx"] }],
     }),
     confirmLoss: lines => platform.confirmDanger([HWP_LOSS_CONFIRM, ...lines].join("\n"), HWP_SAVE_ANYWAY),
     confirmUnverified: p => platform.confirmDanger(`${HWP_UNVERIFIED}\n${p}`, HWP_SAVE_ANYWAY),
@@ -134,7 +135,7 @@ export async function enterEdit(root: HTMLElement, o: EditOptions): Promise<Edit
     saveAsOnly: o.format === "hwp3" ? HWP_HWP3_SAVE_AS : null,
     accepted: null, backedUp: false,
   }, saveIo(() => {
-    if (!conn) throw new Error("편집 화면이 닫혔습니다.");
+    if (!conn) throw new Error(HWP_EDIT_CLOSED);
     return conn;
   }, () => saver.state.path), () => dirty);
   let saving = false;
@@ -169,16 +170,23 @@ export async function enterEdit(root: HTMLElement, o: EditOptions): Promise<Edit
     return leaving;
   };
   const failed = (e: unknown) => { void platform.alert(errorMessage(e)).catch(() => {}); };
-  /** One save at a time; whatever the save did not report itself ends in an alert. */
+  /**
+   * One save at a time, with the editor out of reach until it ends: an edit typed after the export
+   * would not be in the file, yet the studio would count it as saved. Whatever the save did not
+   * report itself ends in an alert.
+   */
   const runSave = async (work: () => Promise<unknown>) => {
     if (saving) return;
     saving = true;
+    container.setAttribute("inert", "");
     try {
       await work();
     } catch (e) {
-      failed(e);
+      await platform.alert(errorMessage(e)).catch(() => {});
     } finally {
       saving = false;
+      container.removeAttribute("inert");
+      if (!closed) conn?.frame.focus();
     }
   };
   const openBackups = async () => {

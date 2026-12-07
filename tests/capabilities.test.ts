@@ -12,7 +12,8 @@ function denyGlob(ext: string): string {
 test("opener open-path denies every executable extension the link classifier blocks", () => {
   const entry = cap.permissions.find((p: unknown) => typeof p === "object" && (p as { identifier: string }).identifier === "opener:allow-open-path");
   expect(entry).toBeDefined();
-  expect(entry.allow).toEqual([{ path: "**" }]);
+  // `**` does not reach Linux's ~/.local/share, where the hwp backups are: they are named apart.
+  expect(entry.allow).toEqual([{ path: "**" }, { path: "$APPDATA/hwp-backups" }, { path: "$APPDATA/hwp-backups/**" }]);
   const denied = new Set((entry.deny ?? []).map((d: { path: string }) => d.path));
   for (const ext of EXECUTABLE_EXTENSIONS) expect(denied.has(denyGlob(ext)), ext).toBe(true);
 });

@@ -117,11 +117,16 @@ fn path_string(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
+/// A backup header decoded the way `x-va-path` is, with errors that name `name` instead.
+fn backup_header(name: &str, value: Option<&[u8]>) -> Result<String, String> {
+    super::decode_path_header(value).map_err(|e| e.replace("x-va-path", name))
+}
+
 /// Backs a document up before edit mode first writes over it. The body is the document's bytes;
 /// the `x-va-backup-key` and `x-va-backup-name` headers are percent-encoded like `x-va-path`.
 #[tauri::command]
 pub async fn hwp_backup(app: tauri::AppHandle, request: tauri::ipc::Request<'_>) -> Result<String, String> {
-    let header = |name: &str| super::decode_path_header(request.headers().get(name).map(|v| v.as_bytes()));
+    let header = |name: &str| backup_header(name, request.headers().get(name).map(|v| v.as_bytes()));
     let key = header("x-va-backup-key")?;
     let name = header("x-va-backup-name")?;
     if !valid_backup_key(&key) {
@@ -181,6 +186,16 @@ mod tests {
             fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
         names.sort();
         names
+    }
+
+    #[test]
+    fn hwp_backup_header_errors_name_the_header() {
+        for value in [None, Some(&b""[..]), Some(&b"%FF"[..])] {
+            let error = backup_header("x-va-backup-name", value).unwrap_err();
+            assert!(error.contains("x-va-backup-name"), "{error}");
+            assert!(!error.contains("x-va-path"), "{error}");
+        }
+        assert_eq!(backup_header("x-va-backup-name", Some(&b"%EB%B3%B4.hwp"[..])).unwrap(), "보.hwp");
     }
 
     #[test]
