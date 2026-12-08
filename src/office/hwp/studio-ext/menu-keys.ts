@@ -203,6 +203,8 @@ export function installMenuKeys(doc: Document, focusEditor: () => void): MenuKey
       focusFirst();
       return;
     }
+    // keys.ts runs first (same target, same phase) and has taken this key: it does one thing only.
+    if (e.defaultPrevented) return;
     if (e.ctrlKey || e.altKey || e.metaKey || !MENU_KEYS.has(e.key)) return;
     const target = e.target instanceof win.Element ? e.target : null;
     if (!target || !bar.contains(target)) return;

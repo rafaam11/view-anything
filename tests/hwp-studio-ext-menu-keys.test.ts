@@ -295,3 +295,49 @@ test("installMenuState marks gray items when a menu opens and clears them when t
   expect(vendorTitled.getAttribute("title")).toBe(vendorTitle);
   off();
 });
+
+// --- keys.ts and menu-keys.ts together, installed in the order index.ts does: keys first ---
+
+/** Replaces the beforeEach menu keys with the pair as production installs them. */
+function installBoth() {
+  keys.dispose();
+  const automation = fakeAutomation();
+  const offKeys = installKeys(window, { automation, handler: () => null });
+  keys = installMenuKeys(document, focusEditor as () => void);
+  return { automation, offKeys };
+}
+const ids = (a: ReturnType<typeof fakeAutomation>) => a.calls.map((c) => c[0]);
+
+test("ctrl+n in the keyboard menu does not start a chord", () => {
+  const { automation, offKeys } = installBoth();
+  title("file").focus();
+  press(title("file"), "n", { code: "KeyN", ctrlKey: true });
+  press(title("file"), "t", { code: "KeyT" });
+  expect(ids(automation)).toEqual([]);
+  offKeys();
+});
+
+test("an edit key in the keyboard menu is left to the menu", () => {
+  const { automation, offKeys } = installBoth();
+  title("file").focus();
+  const e = press(title("file"), "C", { code: "KeyC", ctrlKey: true, shiftKey: true });
+  expect(ids(automation)).toEqual([]);
+  expect(e.defaultPrevented).toBe(false);
+  offKeys();
+});
+
+test("esc after alt+v in the keyboard menu only cancels the save", () => {
+  vi.useFakeTimers();
+  const { automation, offKeys } = installBoth();
+  title("file").focus();
+  press(title("file"), "ArrowDown");
+  expect(isOpen("file")).toBe(true);
+  const row = document.activeElement as Element;
+  press(row, "v", { code: "KeyV", altKey: true });
+  press(row, "Escape");
+  vi.runAllTimers();
+  expect(ids(automation)).toEqual([]);
+  expect(isOpen("file")).toBe(true);
+  offKeys();
+  vi.useRealTimers();
+});

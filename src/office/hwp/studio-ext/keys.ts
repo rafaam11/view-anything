@@ -196,8 +196,11 @@ export function installKeys(
     e.preventDefault();
     e.stopPropagation();
   };
-  /** The document has the keyboard: no dialog is open and no other field is focused. */
-  const editing = (e: KeyboardEvent) => !win.document.querySelector(".modal-overlay") && !inOtherInput(e.target);
+  /** The document has the keyboard: no dialog is open, no other field is focused and the menu bar is not. */
+  const editing = (e: KeyboardEvent) =>
+    !win.document.querySelector(".modal-overlay") &&
+    !inOtherInput(e.target) &&
+    !(e.target instanceof Element && e.target.closest("#menu-bar"));
 
   const cancelPending = () => {
     clearTimeout(pendingTimer);
