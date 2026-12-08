@@ -1,0 +1,31 @@
+diff --git a/vendor/rhwp/rhwp-studio/src/command/commands/insert.ts b/vendor/rhwp/rhwp-studio/src/command/commands/insert.ts
+index 421cb67..17f2bfe 100644
+--- a/vendor/rhwp/rhwp-studio/src/command/commands/insert.ts
++++ b/vendor/rhwp/rhwp-studio/src/command/commands/insert.ts
+@@ -492,14 +492,21 @@ export const insertCommands: CommandDef[] = [
+           captionSpacing: Math.round(3 * 283.46),
+           captionIncludeMargin: false,
+         };
++        // [va 패치 07] 캡션 추가를 snapshot 으로 기록한다. 종전에는 `setObjectProps` 를 직접
++        // 불러 히스토리를 우회했고, Ctrl+Z 가 캡션 대신 그 앞 항목을 되돌렸다. 뒤에
++        // `exitPictureObjectSelectionAndAfterEdit()` 가 따라오므로 리프레시는 거기로 미룬다
++        // (그 안의 afterEdit 가 `document-changed` 도 emit 한다).
+         let result: any;
+-        // [Task #3230] `setProps` 래퍼가 사라져 공유 라우팅을 직접 부른다. 이 경로는 종전부터
+-        // 라우터를 거치지 않고 직접 적용하고 `document-changed` 를 스스로 emit 한다 —
+-        // 회전/대칭과 달리 이번 변경 대상이 아니라 종전 동작 그대로 둔다.
+-        result = setObjectProps(services.wasm, ref, captionProps);
++        let applied = false;
++        recordObjectMutation(ih, 'togglePictureCaption', (wasm) => {
++          result = setObjectProps(wasm, ref, captionProps);
++          applied = true;
++        }, DEFER_REFRESH_TO_EXIT);
++        // 편집 모드 게이트로 라우터가 작업을 드롭했으면 mutate 가 돌지 않는다.
++        // 캡션이 생기지 않았으므로 캡션 편집으로 들어가지 않는다.
++        if (!applied) return;
+         // "그림 N " 끝 위치를 Rust가 반환
+         charOffset = result?.captionCharOffset ?? 4;
+-        services.eventBus.emit('document-changed');
+       } else {
+         // 이미 캡션이 있으면 캡션 텍스트 끝에 캐럿
+         try {
