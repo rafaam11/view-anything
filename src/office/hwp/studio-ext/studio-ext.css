@@ -1,5 +1,17 @@
 /* Styles of the app's extension inside the studio document only (the app's tokens.css is not there). */
 
+/* Keyboard navigation (menu-keys.ts): a sub-menu opened with the arrow key, and the focused row. */
+.md-sub.va-sub-open > .md-sub-panel {
+  display: block;
+}
+
+#menu-bar .menu-title:focus-visible,
+#menu-bar .md-item:focus-visible,
+#menu-bar .md-sub:focus-visible {
+  outline: 2px solid #1a73e8;
+  outline-offset: -2px;
+}
+
 .menu-item.va-tab[hidden] {
   display: none !important;
 }

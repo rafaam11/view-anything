@@ -2,10 +2,12 @@
 // vite.studio.config.ts) and runs inside the studio iframe, never in the app: app code must not
 // import this file. It may import only from this folder and src/ui/strings.ts, and reaches the
 // studio only through the deps it is given.
-import { VA_EXT_MARKER, type VaDeps } from "./contract";
+import { fileCommandOf, VA_EXT_MARKER, type VaDeps } from "./contract";
 import { installHost } from "./host";
 import { installKeys, registerCaption } from "./keys";
 import { installLinkShim } from "./links";
+import { installMenuKeys } from "./menu-keys";
+import { disabledReason, installMenuState } from "./menu-state";
 import { arrangeMenus } from "./menus";
 
 /** Called once by the studio's main.ts at startup (vendor patch 03). */
@@ -21,4 +23,13 @@ export function installVa(deps: VaDeps): void {
     deps.eventBus.on(event, updateTabs);
   }
   installKeys(window, { automation: deps.automation, handler: () => host.handler() });
+  installMenuKeys(document, () => document.querySelector<HTMLElement>('textarea[aria-label="문서 편집 입력"]')?.focus());
+  installMenuState(document, (id) => {
+    const command = fileCommandOf(id);
+    return disabledReason(id, {
+      registered: deps.automation.listCommands().some((c) => c.id === id),
+      ctx: deps.automation.getContext(),
+      ownReason: command ? (host.handler()?.disabledReason(command) ?? null) : null,
+    });
+  });
 }

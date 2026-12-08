@@ -76,6 +76,11 @@ export const HWP_CAPTION = "캡션 넣기";
 /** Studio menu tabs added by studio-ext/menus.ts (the 표 tab keeps the studio's own title). */
 export const HWP_TAB_REVIEW = "검토";
 export const HWP_TAB_PICTURE = "그림";
+/** Why a studio menu item is gray (studio-ext/menu-state.ts). */
+export const HWP_UNSUPPORTED = "이 버전에서는 지원하지 않습니다";
+export const HWP_FORM_MODE = "양식 모드에서는 쓸 수 없습니다";
+export const HWP_NO_DOCUMENT = "문서를 먼저 여세요";
+export const HWP_NOT_HERE = "지금 위치에서는 쓸 수 없습니다";
 
 /** An error as a sentence: its message, without the "Error: " prefix String(e) adds. */
 export function errorMessage(e: unknown): string {
