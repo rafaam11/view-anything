@@ -204,9 +204,10 @@ src-tauri/src/                      hwp_backup, hwp_backup_dir 명령
   1. `src/embed/protocol.ts`: 부모 출처가 `location.origin`과 같을 때도 받는다.
   2. `src/core/wasm-bridge.ts`: `?wasm=`로 받은 같은 출처 URL로 `init({ module_or_path })`를 부른다.
   3. `src/main.ts`: `import { installVa } from '@va-studio-ext'`와 호출 한 줄. 자리는 5절 "연결 지점"을 따른다.
-  4. `src/ui/table-create-dialog.ts`: 격자의 키보드·화면 낭독 지원(5절).
-  5. `src/command/commands/insert.ts`: 그림 캡션 되돌리기(5절).
-  - 4·5는 upstream에 제안할 후보로 표시한다. 그 밖은 모두 `studio-ext/`에 둔다.
+  6. `src/ui/table-create-dialog.ts`: 격자의 키보드·화면 낭독 지원(5절).
+  7. `src/command/commands/insert.ts`: 그림 캡션 되돌리기(5절).
+  8. `src/ui/command-palette.ts`: `/` 팔레트가 비활성 명령을 흐리게 표시하고 실행하지 않는다. 실행 가능한 것처럼 보이는데 눌러도 아무 일이 없었기 때문이다.
+  - 6·7·8은 upstream에 제안할 후보로 표시한다. 그 밖은 모두 `studio-ext/`에 둔다.
 - **빌드**: 루트에 `vite.studio.config.ts`를 둔다.
   - 경로: `root: vendor/rhwp/rhwp-studio`, `base: /hwp-studio/`, `outDir: build/hwp-studio`
   - define으로 AI, hwpctrl, 외부 웹 글꼴을 끈다(`__RHWP_AI__`, `__RHWP_HWPCTRL__`, `__RHWP_DISABLE_EXTERNAL_WEBFONTS__`). 앱 버전은 `__APP_VERSION__`으로 넣는다.
@@ -431,12 +432,13 @@ src-tauri/src/                      hwp_backup, hwp_backup_dir 명령
 - 들어오는 곳: Ctrl+F1, 보기 메뉴, 메뉴줄 오른쪽 끝 버튼. 버튼의 화살표 방향과 접근 이름이 다음 단계를 알려 준다.
 - 창 너비에 따라 바뀌지 않는다.
 
-### vendor 패치 두 개
+### vendor 패치 세 개
 - **`table-create-dialog.ts`**:
   - 8×10 격자 칸을 `button`으로 만들고 이름을 "R줄 C칸 표 만들기"로 단다.
   - 방향키로 옮기고 가장자리에서 멈춘다. "C × R" 표시는 `aria-live`로 읽힌다.
   - 클릭·Enter·Space로 표를 만들고 첫 칸에 커서를 둔다.
-- **`insert.ts`**: `insert:caption-toggle`에서 캡션을 만드는 부분을 `executeOperation({ kind: 'snapshot' })`로 감싼다. 표 캡션과 같은 방식이고, 그러면 되돌리기가 된다.
+- **`insert.ts`**: `insert:caption-toggle`에서 캡션을 만드는 부분을 `recordObjectMutation`(snapshot 계열)으로 감싼다. 표 캡션과 같은 방식이고, 그러면 되돌리기가 된다.
+- **`command-palette.ts`**(08, 나중에 추가): 비활성 명령 행을 흐리게 하고 `aria-disabled`를 달며, Enter·클릭은 아무것도 실행하지 않고 팔레트를 열어 둔다.
 
 ## 6. 인쇄·PDF
 - 파일 메뉴 "인쇄…", Ctrl+P, Alt+P는 `automation.execute('file:print-to-pdf', { allowDialog: true })`를 부른다.
@@ -506,7 +508,7 @@ src-tauri/src/                      hwp_backup, hwp_backup_dir 명령
   - 닫기·업데이트 가드, 복구 배너
   - 인쇄 대화상자의 PDF 저장
   - 테마 동기화, 메뉴줄 하나, 한글 2024식 단축키
-  - vendor 패치 두 개(격자 키보드 조작, 그림 캡션 되돌리기)
+  - vendor 패치 세 개(격자 키보드 조작, 그림 캡션 되돌리기, 명령 팔레트 비활성 표시)
 - 사용자 수동 확인: 한글 IME 입력, 조합 중 Ctrl+S.
 - 저장 시험은 저장소 픽스처의 사본으로만 한다.
 
@@ -536,7 +538,7 @@ src-tauri/src/                      hwp_backup, hwp_backup_dir 명령
 | 편집 메모리가 너무 크다 | 기준(8GiB PC 가정, 진입 시 +1GiB 또는 10초 초과)을 넘는 크기부터 편집 한도를 낮추고 배너로 안내한다 |
 | `src/ai`를 깔끔하게 뺄 수 없다 | 소스는 두고 define과 check-bundle 문자열 검사로 막는다 |
 | upstream 변경 | 패치는 `PATCH.md`에 적고 스크립트로 다시 적용한다. 초안 스키마는 고정 버전에 묶는다 |
-| 한글 2024식 기능 때문에 upstream 갱신이 어렵다 | 기능은 `studio-ext/`에 두고 vendor 패치는 `installVa` 한 줄과 두 파일로 줄인다. `menus.ts` 테스트가 고정한 `index.html`을 읽으므로 메뉴가 바뀌면 바로 실패한다. 두 패치는 upstream에 제안한다 |
+| 한글 2024식 기능 때문에 upstream 갱신이 어렵다 | 기능은 `studio-ext/`에 두고 vendor 패치는 `installVa` 한 줄과 몇 파일로 줄인다. `menus.ts` 테스트가 고정한 `index.html`을 읽으므로 메뉴가 바뀌면 바로 실패한다. 06·07·08은 upstream에 제안한다 |
 | WebView2·WebKitGTK가 `preventDefault`를 해도 브라우저 키를 먼저 처리한다(Ctrl+N 새 창, Ctrl+Shift+R 새로 고침, Ctrl+P, F10) | 구현 첫날 두 OS에서 확인한다. 막히는 키는 Tauri 설정(WebView2 브라우저 가속 키 끄기)으로 처리한다. 그래도 안 되면 그 키만 빼고 릴리스 노트에 적는다 |
 | 쪽 수 비교만으로는 놓치는 손상 | 손실 보고, 다시 읽어 비교, 원본 백업을 함께 쓴다. 시각 동일성은 보장하지 않는다고 릴리스 노트에 적는다 |
 
@@ -556,7 +558,7 @@ src-tauri/src/                      hwp_backup, hwp_backup_dir 명령
 2. embed 클라이언트, 편집 모드
 3. 확인 후 저장과 백업
 4. 자동 저장 복구
-5. 한글 2024식 키, 메뉴, 메뉴 키보드 탐색과 회색 이유, 도구상자 접기, vendor 패치 두 개
+5. 한글 2024식 키, 메뉴, 메뉴 키보드 탐색과 회색 이유, 도구상자 접기, vendor 패치 세 개
 6. 인쇄, desktop 시나리오
 7. 문서(AGENTS.md, 상위 설계의 한글 절과 rhwp 점검 목록, 릴리스 노트)
 
