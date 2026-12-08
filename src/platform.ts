@@ -52,6 +52,14 @@ export const platform = {
   async hwpBackupDir(key: string): Promise<string> {
     return invoke<string>("hwp_backup_dir", { key });
   },
+  /** The real path of `path` (its actual case, no `\\?\`), to key backups and drafts by; `path` when it cannot be resolved. */
+  async canonicalPath(path: string): Promise<string> {
+    try {
+      return await invoke<string>("canonical_path", { path });
+    } catch {
+      return path;
+    }
+  },
   async writeImageCopy(path: string, source: string, data: Uint8Array): Promise<void> {
     await invoke("write_image_copy", data, { headers: { "x-va-path": encodeURIComponent(path), "x-va-source": encodeURIComponent(source) } });
   },

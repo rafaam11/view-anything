@@ -2,7 +2,7 @@
 import { beforeEach, expect, test, vi } from "vitest";
 import {
   beat, BEAT_EXPIRE_MS, BEAT_MS, type DraftEntry, type DraftRecord, type DraftStore, draftBanner, findDraft, forgetDraft,
-  hasDraft, idbDraftStore, pruneDrafts, recordDraft,
+  hasDraft, heldDraftIds, holdDraft, idbDraftStore, pruneDrafts, recordDraft,
 } from "../src/office/hwp/edit/recovery";
 
 const t = Date.UTC(2026, 11, 7, 1, 2, 3);
@@ -44,6 +44,55 @@ test("a recorded draft is found for its path, unless another window still beats 
   expect(await findDraft(localStorage, store, e.path, e.sha256, t)).toBeNull(); // another window is editing it
   beat(localStorage, e.draftId, t - 20_000);
   expect(await findDraft(localStorage, store, e.path, e.sha256, t)).not.toBeNull(); // that window is gone
+});
+
+/** A LockManager in memory: exclusive locks by name, with `ifAvailable` and `query`. */
+function fakeLocks() {
+  const held = new Map<string, () => void>();
+  const locks = {
+    request: async (name: string, _options: unknown, callback: (lock: unknown) => unknown) => {
+      if (held.has(name)) return callback(null);
+      const pending = callback({ name, mode: "exclusive" }) as Promise<void>;
+      held.set(name, () => {});
+      const result = pending.then(() => { held.delete(name); });
+      return result;
+    },
+    query: async () => ({ held: [...held.keys()].map(name => ({ name, mode: "exclusive" })), pending: [] }),
+  };
+  return locks as unknown as LockManager;
+}
+
+test("a draft another window holds a lock on is not offered, whatever its beat", async () => {
+  const { store } = memoryStore({ d1: record("d1") });
+  recordDraft(localStorage, e);
+  expect(await findDraft(localStorage, store, e.path, e.sha256, t, new Set(["d1"]))).toBeNull();
+  expect(await findDraft(localStorage, store, e.path, e.sha256, t, new Set(["other"]))).not.toBeNull();
+  expect(await findDraft(localStorage, store, e.path, e.sha256, t, new Set())).not.toBeNull();
+});
+
+test("holdDraft holds va.hwp.edit.v1:<id> until it is released, and heldDraftIds lists it", async () => {
+  const locks = fakeLocks();
+  const release = holdDraft("d1", locks);
+  await vi.waitFor(async () => { expect([...await heldDraftIds(locks)]).toEqual(["d1"]); });
+  expect((await locks.query()).held?.[0].name).toBe("va.hwp.edit.v1:d1");
+  release();
+  await vi.waitFor(async () => { expect((await heldDraftIds(locks)).size).toBe(0); });
+  expect(() => release()).not.toThrow();
+});
+
+test("without Web Locks holding is a no-op and nothing reads as held", async () => {
+  expect(() => holdDraft("d", undefined)()).not.toThrow();
+  expect((await heldDraftIds(undefined)).size).toBe(0);
+  const broken = {
+    request: () => Promise.reject(new Error("no")),
+    query: () => Promise.reject(new Error("no")),
+  } as unknown as LockManager;
+  const throwing = { request: () => { throw new Error("no"); }, query: () => { throw new Error("no"); } } as unknown as LockManager;
+  for (const locks of [broken, throwing]) {
+    expect(() => holdDraft("d", locks)()).not.toThrow();
+    expect((await heldDraftIds(locks)).size).toBe(0);
+  }
+  await new Promise(r => setTimeout(r, 0));
 });
 
 test("a draft the studio no longer has, or a protected one, is not offered", async () => {

@@ -7,10 +7,13 @@ const state = vi.hoisted(() => ({
   bytes: new Uint8Array(), size: -1, opened: [] as string[], alerts: [] as string[], copied: [] as string[], copyFails: false,
   /** The discard questions asked, and the answer they get. */
   discards: [] as [string, string | undefined][], discardAnswer: true,
+  /** The real path of a path the window was opened with, when it differs. */
+  canon: {} as Record<string, string>,
 }));
 vi.mock("../src/platform", () => ({ platform: {
   fileSize: async () => state.size >= 0 ? state.size : state.bytes.length,
   readFileRaw: async () => state.bytes.slice().buffer,
+  canonicalPath: async (path: string) => state.canon[path] ?? path,
   openExternal: async (url: string) => { state.opened.push(url); },
   alert: async (message: string) => { state.alerts.push(message); },
   copyText: async (text: string) => { if (state.copyFails) throw new Error("클립보드를 열 수 없습니다"); state.copied.push(text); },
@@ -107,11 +110,11 @@ const svg = (body = "") => `<svg xmlns="http://www.w3.org/2000/svg" width="793.3
 /** A run with no character boundaries: one span each. */
 const run = (text: string, y = 100) => ({ text, x: 50, y, w: 40, size: 12, charX: [0, 40], font: "", sep: "" as const });
 
-async function open(pages: PageSize[] = Array(10).fill(A4)) {
+async function open(pages: PageSize[] = Array(10).fill(A4), path = "a.hwp") {
   state.bytes = new Uint8Array(64); state.bytes.set(CFB);
   FakeWorker.reply = { type: "opened", format: "hwp", pages };
   const root = document.createElement("div"); document.body.append(root);
-  await viewer.mount(root, "a.hwp");
+  await viewer.mount(root, path);
   const scroll = root.querySelector<HTMLElement>(".hwp-scroll")!;
   const page = (n: number) => root.querySelector<HTMLElement>(`.hwp-page[data-page="${n}"]`)!;
   const status = () => root.querySelector(".office-status-info")!.textContent;
@@ -121,7 +124,7 @@ async function open(pages: PageSize[] = Array(10).fill(A4)) {
 
 beforeEach(() => {
   state.size = -1; state.opened = []; state.alerts = []; state.copied = []; state.copyFails = false;
-  state.discards = []; state.discardAnswer = true;
+  state.discards = []; state.discardAnswer = true; state.canon = {};
   FakeWorker.all = []; FakeWorker.throws = false;
   box.width = 900; box.height = 600;
   Object.assign(drafts, { rows: {}, deleted: [], dialogs: [], answer: null });
@@ -534,9 +537,9 @@ test("an edit chunk that cannot be loaded is reported in Korean and the read vie
 
 const DRAFT_FOUND = "저장하지 않은 편집 내용이 있습니다";
 /** A draft of "a.hwp" (the bytes `open` reads) left by a window that is gone: it beats no more. */
-async function leaveDraft() {
+async function leaveDraft(path = "a.hwp") {
   const bytes = new Uint8Array(64); bytes.set(CFB);
-  recordDraft(localStorage, { draftId: "d1", path: "a.hwp", sha256: await sha256Hex(bytes), format: "hwp", time: Date.now() - 60_000 });
+  recordDraft(localStorage, { draftId: "d1", path, sha256: await sha256Hex(bytes), format: "hwp", time: Date.now() - 60_000 });
   drafts.rows.d1 = { id: "d1", fileName: "a.hwp", sourceFormat: "hwp", savedAt: Date.now() - 30_000, byteLength: 2, data: new Uint8Array([9, 9]).buffer };
 }
 const draftBannerIn = (root: HTMLElement) =>
@@ -586,6 +589,32 @@ test("a draft another window is still editing has no banner, and 편집 asks not
   editButton(root).click();
   await vi.waitFor(() => expect(state.alerts).toHaveLength(1));
   expect(drafts.dialogs).toEqual([]);
+});
+
+test("the read view finds a draft recorded under the real path of a file opened in another case", async () => {
+  state.canon["c:\\DOCS\\A.hwp"] = "C:\\docs\\a.hwp";
+  await leaveDraft("C:\\docs\\a.hwp");
+  const { root } = await open(undefined, "c:\\DOCS\\A.hwp");
+  await vi.waitFor(() => expect(draftBannerIn(root)).not.toBeNull());
+});
+
+test("the read view does not offer a draft another window holds a lock on", async () => {
+  await leaveDraft();
+  const locks = {
+    request: async () => undefined,
+    query: async () => ({ held: [{ name: "va.hwp.edit.v1:d1" }], pending: [] }),
+  };
+  Object.defineProperty(navigator, "locks", { value: locks, configurable: true });
+  try {
+    const lookup = vi.mocked(findDraft);
+    lookup.mockClear();
+    const { root } = await open();
+    await vi.waitFor(() => expect(lookup).toHaveBeenCalledTimes(1));
+    expect(await lookup.mock.results[0].value).toBeNull();
+    expect(draftBannerIn(root)).toBeNull();
+  } finally {
+    Reflect.deleteProperty(navigator, "locks");
+  }
 });
 
 test("편집 with a draft asks 복구, 버리고 편집 or 취소 first; 취소 is the safe answer", async () => {

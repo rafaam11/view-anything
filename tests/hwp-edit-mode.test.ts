@@ -35,6 +35,8 @@ const state = vi.hoisted(() => ({
   readHangs: false,
   /** How many times the file was read. */
   reads: 0,
+  /** The real path of a path the window was opened with, when it differs. */
+  canon: {} as Record<string, string>,
 }));
 vi.mock("../src/platform", () => ({ platform: {
   fileSize: async () => state.size >= 0 ? state.size : state.bytes.length,
@@ -58,6 +60,7 @@ vi.mock("../src/platform", () => ({ platform: {
   writeFileNew: async (_path: string, data: Uint8Array) => { state.bytes = data.slice(); },
   saveDialog: async () => state.pick ? state.pick() : null,
   hwpBackupDir: async (key: string) => { state.dirs.push(key); return `C:\\backups\\${key}`; },
+  canonicalPath: async (path: string) => state.canon[path] ?? path,
   openWithDefaultApp: async (path: string) => { state.shown.push(path); },
   openExternal: async (url: string) => { state.opened.push(url); },
   alert: async (message: string) => { state.alerts.push(message); },
@@ -214,7 +217,7 @@ beforeEach(() => {
   Object.assign(state, {
     size: -1, alerts: [], titles: [], asked: [], answer: true, decide: null, opened: [], close: null,
     backups: [], hold: null, pick: null, dirs: [], shown: [], notices: [], readFails: false,
-    dangers: [], readHangs: false, reads: 0,
+    dangers: [], readHangs: false, reads: 0, canon: {},
   });
   Object.assign(studio, { log: [], hosts: [], fail: null, answer: studio.loaded, calls: [], wasmUrl: "", disposed: 0, draft: null });
   Object.assign(drafts, { rows: {}, deleted: [] });
@@ -854,6 +857,47 @@ test("the session records its studio's draft under the file, and beats for it", 
   await settle();
   const keys = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i)!);
   expect(keys.filter(k => k.startsWith(ENTRY))).toEqual([`${ENTRY}d1`]);
+});
+
+test("backups and drafts are keyed by the real path whatever case the window opened it with", async () => {
+  state.canon["C:\\docs\\sample.hwpx"] = "C:\\Docs\\Sample.hwpx";
+  await editWithDraft();
+  const real = "C:\\Docs\\Sample.hwpx";
+  await vi.waitFor(() => { expect(entry("d1")?.path).toBe(real); });
+  host().set(true);
+  handler().run("save");
+  await vi.waitFor(() => { expect(state.backups).toHaveLength(1); });
+  expect(state.backups[0][0]).toBe(await backupKey(real));
+  expect(state.backups[0][0]).not.toBe(await backupKey("C:\\docs\\sample.hwpx"));
+  // The file is still written and named as the window opened it.
+  await vi.waitFor(() => { expect(state.bytes).toEqual(new Uint8Array([1, 2, 3])); });
+  expect(state.titles).toContain("sample.hwpx");
+  handler().run("open-backups");
+  const realKey = await backupKey(real);
+  await vi.waitFor(() => { expect(state.dirs).toEqual([realKey]); });
+});
+
+test("edit mode holds a lock on each draft it records and lets go when it ends", async () => {
+  const held = new Map<string, () => void>();
+  const locks = {
+    request: async (name: string, _o: unknown, cb: (lock: unknown) => unknown) => {
+      if (held.has(name)) return cb(null);
+      const pending = cb({ name }) as Promise<void>;
+      held.set(name, () => {});
+      return pending.then(() => { held.delete(name); });
+    },
+    query: async () => ({ held: [...held.keys()].map(name => ({ name })), pending: [] }),
+  };
+  Object.defineProperty(navigator, "locks", { value: locks, configurable: true });
+  try {
+    const { el } = await editWithDraft();
+    await vi.waitFor(() => { expect([...held.keys()]).toEqual(["va.hwp.edit.v1:d1"]); });
+    handler().run("finish");
+    await vi.waitFor(() => { expect(el.querySelector(".hwp-pages")).not.toBeNull(); });
+    await vi.waitFor(() => { expect([...held.keys()]).toEqual([]); });
+  } finally {
+    Reflect.deleteProperty(navigator, "locks");
+  }
 });
 
 test("a save deletes only this session's draft, and the next beat records it again over the saved file", async () => {

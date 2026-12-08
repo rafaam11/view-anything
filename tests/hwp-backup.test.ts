@@ -22,6 +22,7 @@ test("a backup name keeps to what the backup folder accepts", () => {
   const now = new Date(2026, 11, 3, 9, 5, 7);
   expect(backupName("회의 10:30.hwp", now)).toBe("회의 10_30.20261203-090507.hwp");
   const long = backupName(`${"가".repeat(90)}.hwpx`, now);
-  expect(new TextEncoder().encode(long).length).toBeLessThanOrEqual(255);
+  // 252: room for the `-99` Rust may add after the time when a backup of the same second exists.
+  expect(new TextEncoder().encode(long).length).toBeLessThanOrEqual(252);
   expect(long).toMatch(/^가+\.20261203-090507\.hwpx$/);
 });

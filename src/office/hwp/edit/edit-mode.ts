@@ -17,7 +17,7 @@ import { openInWorker } from "../open-worker";
 import type { VaFileCommand, VaHostHandler } from "../studio-ext/contract";
 import { backupKey, backupName } from "./backup";
 import { sha256Hex } from "./hash";
-import { BEAT_MS, beat, type DraftStore, type FoundDraft, forgetDraft, idbDraftStore, recordDraft } from "./recovery";
+import { BEAT_MS, beat, type DraftStore, type FoundDraft, forgetDraft, holdDraft, idbDraftStore, recordDraft } from "./recovery";
 import { createSaver, type SaveIo, type SaveResult } from "./save";
 import {
   connectStudio, type StudioConnection, StudioConnectError, seedStudioTheme, studioErrorMessage, watchTheme,
@@ -119,7 +119,7 @@ function saveIo(studio: () => StudioConnection, path: () => string, deleteDraft:
       return sizes.length;
     },
     async backup(p, name, data) {
-      await platform.hwpBackup(await backupKey(p), backupName(name, new Date()), data);
+      await platform.hwpBackup(await backupKey(await platform.canonicalPath(p)), backupName(name, new Date()), data);
     },
     writeChecked: (p, expected, data) => platform.writeFileChecked(p, expected, data),
     writeNew: (p, data) => platform.writeFileNew(p, data),
@@ -184,7 +184,12 @@ export async function enterEdit(root: HTMLElement, o: EditOptions): Promise<Edit
   // each new id under the file, beats for its ids, and deletes only its own (another window may
   // have drafts of the same file).
   const drafts = o.drafts ?? idbDraftStore();
-  const own = new Set<string>(o.recover ? [o.recover.entry.draftId] : []);
+  const own = new Set<string>();
+  /** Releases of the Web Locks held for the ids in `own`, which keep other windows from offering them. */
+  const holds = new Map<string, () => void>();
+  const claim = (id: string) => { own.add(id); holds.set(id, holdDraft(id)); };
+  const letGo = (id: string) => { holds.get(id)?.(); holds.delete(id); };
+  if (o.recover) claim(o.recover.entry.draftId);
   /** Counts the drops: a hash begun before one is not recorded after it. */
   let epoch = 0;
   /** The hash of the file the drafts are made over: a recovered draft keeps its own; null until hashed. */
@@ -194,7 +199,7 @@ export async function enterEdit(root: HTMLElement, o: EditOptions): Promise<Edit
     const ids = [...own];
     own.clear();
     baseSha = null;
-    for (const id of ids) forgetDraft(localStorage, id);
+    for (const id of ids) { letGo(id); forgetDraft(localStorage, id); }
     // A row whose delete fails has no entry left: it is never offered, and the studio's own limit drops it.
     await Promise.all(ids.map(id => drafts.delete(id).catch(() => {})));
   };
@@ -230,10 +235,13 @@ export async function enterEdit(root: HTMLElement, o: EditOptions): Promise<Edit
       const at = epoch;
       const sha = baseSha ?? await sha256Hex(saver.state.base);
       if (closed || at !== epoch || own.has(id)) return;
+      // The window keeps the path it opened; the entry is keyed by the real one.
       const { path, format } = saver.state;
-      recordDraft(localStorage, { draftId: id, path, sha256: sha, format, time: Date.now() });
+      const key = await platform.canonicalPath(path);
+      if (closed || at !== epoch || own.has(id)) return;
+      recordDraft(localStorage, { draftId: id, path: key, sha256: sha, format, time: Date.now() });
       beat(localStorage, id, Date.now());
-      own.add(id);
+      claim(id);
       baseSha = sha;
     } catch {
       // Storage full or the studio gone: the next beat tries again.
@@ -246,6 +254,7 @@ export async function enterEdit(root: HTMLElement, o: EditOptions): Promise<Edit
     if (closed) return;
     closed = true; live = false; hostDirty = false; pendingRecovery = false;
     clearInterval(timer);
+    for (const id of [...holds.keys()]) letGo(id);
     stopTheme(); stopDirty();
     conn?.dispose();
     container.remove();
@@ -300,7 +309,7 @@ export async function enterEdit(root: HTMLElement, o: EditOptions): Promise<Edit
   };
   const openBackups = async () => {
     try {
-      await platform.openWithDefaultApp(await platform.hwpBackupDir(await backupKey(saver.state.path)));
+      await platform.openWithDefaultApp(await platform.hwpBackupDir(await backupKey(await platform.canonicalPath(saver.state.path))));
     } catch (e) {
       failed(e);
     }

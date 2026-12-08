@@ -129,11 +129,41 @@ function usable(r: DraftRecord | null): r is DraftRecord {
   return r !== null && r.protection == null && r.data instanceof ArrayBuffer && Number.isFinite(r.savedAt);
 }
 
-/** The newest draft of `path` no window is editing, with data to load; null when there is none. */
-export async function findDraft(s: Storage, store: DraftStore, path: string, currentSha: string, now: number): Promise<FoundDraft | null> {
+const EDIT_LOCK = "va.hwp.edit.v1:";
+
+/**
+ * Holds a Web Lock on a draft while a window edits it. A hidden window's timer may run too slowly
+ * to beat within BEAT_EXPIRE_MS, but its lock stays; the draft is not offered while it is held.
+ * Returns the release, which may be called twice. Without Web Locks nothing is held.
+ */
+export function holdDraft(draftId: string, locks: LockManager | undefined = globalThis.navigator?.locks): () => void {
+  let release = () => {};
+  let released = false;
+  try {
+    // A release before the request is answered must not leave the lock held for good.
+    locks?.request(EDIT_LOCK + draftId, { ifAvailable: true }, lock => lock && !released ? new Promise<void>(r => { release = r; }) : undefined)
+      .catch(() => {});
+  } catch {
+    // No lock: only the beat tells the draft is being edited.
+  }
+  return () => { released = true; release(); };
+}
+
+/** The ids of the drafts some window holds with `holdDraft`; none without Web Locks. */
+export async function heldDraftIds(locks: LockManager | undefined = globalThis.navigator?.locks): Promise<ReadonlySet<string>> {
+  try {
+    const { held } = await locks?.query() ?? {};
+    return new Set((held ?? []).flatMap(l => l.name?.startsWith(EDIT_LOCK) ? [l.name.slice(EDIT_LOCK.length)] : []));
+  } catch {
+    return new Set();
+  }
+}
+
+/** The newest draft of `path` no window is editing (by beat or by lock), with data to load; null when there is none. */
+export async function findDraft(s: Storage, store: DraftStore, path: string, currentSha: string, now: number, held: ReadonlySet<string> = new Set()): Promise<FoundDraft | null> {
   let best: FoundDraft | null = null;
   for (const entry of entries(s).good) {
-    if (entry.path !== path || live(s, entry.draftId, now)) continue;
+    if (entry.path !== path || held.has(entry.draftId) || live(s, entry.draftId, now)) continue;
     const record = await store.get(entry.draftId).catch(() => null);
     if (!usable(record)) continue;
     if (!best || record.savedAt > best.record.savedAt) best = { entry, record, changed: entry.sha256 !== currentSha };

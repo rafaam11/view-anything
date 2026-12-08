@@ -18,7 +18,7 @@ import { followLink } from "../links";
 import { officeStatusBar, type ZoomAnchor } from "../zoom";
 import type { EditSession } from "./edit/edit-mode";
 import { sha256Hex } from "./edit/hash";
-import { draftBanner, draftTime, type FoundDraft, findDraft, forgetDraft, hasDraft, idbDraftStore, pruneDrafts } from "./edit/recovery";
+import { draftBanner, draftTime, type FoundDraft, findDraft, forgetDraft, hasDraft, heldDraftIds, idbDraftStore, pruneDrafts } from "./edit/recovery";
 import { checkHwpBytes } from "./guard";
 import { openInWorker } from "./open-worker";
 import type { FromWorker, PageSize, TextRun, ToWorker } from "./protocol";
@@ -372,8 +372,10 @@ const viewer: Viewer = {
     void (async () => {
       try {
         await pruneDrafts(localStorage, drafts, Date.now());
-        if (!hasDraft(localStorage, path)) return;
-        const f = await findDraft(localStorage, drafts, path, await sha256Hex(current.bytes), Date.now());
+        // Drafts are recorded under the file's real path, however this window was given it.
+        const key = await platform.canonicalPath(path);
+        if (!hasDraft(localStorage, key)) return;
+        const f = await findDraft(localStorage, drafts, key, await sha256Hex(current.bytes), Date.now(), await heldDraftIds());
         if (!f || session || entering || current.path !== path) return;
         found = f;
         showNotice();

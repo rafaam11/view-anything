@@ -439,7 +439,7 @@ pub fn run() {
             update::update_status,
             update::update_request
             ,cloud::cloud_request, cloud::cloud_register, cloud::cloud_cancel, cloud::cloud_close, cloud::cloud_chunk, cloud::cloud_point
-            ,hwp_backup::hwp_backup, hwp_backup::hwp_backup_dir
+            ,hwp_backup::hwp_backup, hwp_backup::hwp_backup_dir, hwp_backup::canonical_path
         ])
         .setup(|app| {
             let argv: Vec<String> = std::env::args().collect();

@@ -1,7 +1,8 @@
 //! Backups that hwp edit mode takes of a document before its first save over it in a session:
 //! `app_data_dir/hwp-backups/<key>/<stem>.<yyyyMMdd-HHmmss>.<ext>`. The key is the first 16 hex
-//! digits of the SHA-256 of the document's path, made by the front end, so two documents of the
-//! same name in different folders keep apart. std only.
+//! digits of the SHA-256 of the document's real path (`canonical_path`), made by the front end, so
+//! two documents of the same name in different folders keep apart and one file opened with another
+//! case keeps one folder. A second backup in the same second gets `-1`..`-99` after the time. std only.
 
 use std::fs;
 use std::io::{self, Write};
@@ -24,20 +25,72 @@ pub fn valid_backup_key(key: &str) -> bool {
     key.len() == 16 && key.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-/// The `yyyyMMdd-HHmmss` part of `<stem>.<yyyyMMdd-HHmmss>.<hwp|hwpx>`, when `name` is a backup name.
-fn backup_time(name: &str) -> Option<&str> {
+/// Backups of one second beyond the first are numbered `-1` to `-99` after the time.
+const MAX_NUMBER: u8 = 99;
+
+/// The `yyyyMMdd-HHmmss` part and the number (0 when there is none) of
+/// `<stem>.<yyyyMMdd-HHmmss>[-N].<hwp|hwpx>`, when `name` is a backup name.
+fn backup_time(name: &str) -> Option<(&str, u8)> {
     if name.len() > 255 || name.chars().any(|c| matches!(c, '/' | '\\' | ':') || c.is_control()) {
         return None;
     }
     let rest = name.strip_suffix(".hwpx").or_else(|| name.strip_suffix(".hwp"))?;
-    let (stem, time) = rest.rsplit_once('.')?;
+    let (stem, tail) = rest.rsplit_once('.')?;
     let digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
+    let (time, number) = match tail.get(15..) {
+        None | Some("") => (tail, 0),
+        Some(extra) => {
+            let n = extra.strip_prefix('-')?;
+            // 1 to 99 without a leading zero.
+            if n.is_empty() || n.len() > 2 || n.starts_with('0') || !digits(n) {
+                return None;
+            }
+            (tail.get(..15)?, n.parse::<u8>().ok()?)
+        }
+    };
     let (date, clock) = time.split_once('-')?;
-    (!stem.is_empty() && date.len() == 8 && clock.len() == 6 && digits(date) && digits(clock)).then_some(time)
+    (!stem.is_empty() && date.len() == 8 && clock.len() == 6 && digits(date) && digits(clock)).then_some((time, number))
 }
 
 pub fn valid_backup_name(name: &str) -> bool {
     backup_time(name).is_some()
+}
+
+/// `name` with `-n` after its time: `a.<time>.hwp` becomes `a.<time>-n.hwp`.
+fn numbered(name: &str, n: u8) -> String {
+    let (rest, ext) = match name.strip_suffix(".hwpx") {
+        Some(rest) => (rest, ".hwpx"),
+        None => (name.strip_suffix(".hwp").unwrap_or(name), ".hwp"),
+    };
+    format!("{rest}-{n}{ext}")
+}
+
+/// A path as the OS names it: `\\?\C:\a` as `C:\a` and `\\?\UNC\s\a` as `\\s\a`. Other paths,
+/// including `\\?\Volume{…}\…`, stay as they are.
+fn strip_verbatim(s: &str) -> String {
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{rest}");
+    }
+    if let Some(rest) = s.strip_prefix(r"\\?\") {
+        let b = rest.as_bytes();
+        if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+            return rest.to_owned();
+        }
+    }
+    s.to_owned()
+}
+
+/// The path with its real case and long names, so one file has one key however it was opened;
+/// `path` itself when it cannot be resolved.
+fn canonical_path_of(path: &str) -> String {
+    fs::canonicalize(path).map_or_else(|_| path.to_owned(), |p| strip_verbatim(&path_string(&p)))
+}
+
+/// `canonical_path_of` off the UI thread. Used to key backups and drafts, never to open a file.
+#[tauri::command]
+pub async fn canonical_path(path: String) -> String {
+    let fallback = path.clone();
+    tauri::async_runtime::spawn_blocking(move || canonical_path_of(&path)).await.unwrap_or(fallback)
 }
 
 /// Deletes the backups of `dir` past the newest `keep`, newest by the time in their names. The
@@ -45,12 +98,16 @@ pub fn valid_backup_name(name: &str) -> bool {
 /// others. Other files and anything that cannot be deleted stay. Returns how many went.
 fn trim(dir: &Path, keep: usize, written: Option<&str>) -> usize {
     let Ok(entries) = fs::read_dir(dir) else { return 0 };
-    let mut backups: Vec<(String, String)> = entries
+    // Newest first by (time, number); a name without a number counts as 0.
+    let mut backups: Vec<((String, u8), String)> = entries
         .flatten()
         .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
         .filter_map(|e| e.file_name().into_string().ok())
         .filter(|name| Some(name.as_str()) != written)
-        .filter_map(|name| Some((backup_time(&name)?.to_owned(), name)))
+        .filter_map(|name| {
+            let (time, number) = backup_time(&name)?;
+            Some(((time.to_owned(), number), name))
+        })
         .collect();
     backups.sort_unstable_by(|a, b| b.cmp(a));
     let room = keep.saturating_sub(usize::from(written.is_some()));
@@ -58,21 +115,31 @@ fn trim(dir: &Path, keep: usize, written: Option<&str>) -> usize {
 }
 
 /// Writes a new backup `dir/name`, never over a file that is there, and keeps the newest `keep`.
+/// When `name` is taken (a second save in the same second) the time gets `-1`, `-2`, … `-99`
+/// after it; the path returned is the file written.
 pub fn write_backup(dir: &Path, name: &str, data: &[u8], keep: usize) -> io::Result<PathBuf> {
     if !valid_backup_name(name) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("not a backup name: {name}")));
     }
     fs::create_dir_all(dir)?;
-    let path = dir.join(name);
-    let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&path)?;
-    if let Err(e) = file.write_all(data).and_then(|()| file.sync_all()) {
+    for n in 0..=MAX_NUMBER {
+        let candidate = if n == 0 { name.to_owned() } else { numbered(name, n) };
+        let path = dir.join(&candidate);
+        let mut file = match fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        };
+        if let Err(e) = file.write_all(data).and_then(|()| file.sync_all()) {
+            drop(file);
+            let _ = fs::remove_file(&path);
+            return Err(e);
+        }
         drop(file);
-        let _ = fs::remove_file(&path);
-        return Err(e);
+        trim(dir, keep, Some(&candidate));
+        return Ok(path);
     }
-    drop(file);
-    trim(dir, keep, Some(name));
-    Ok(path)
+    Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("{}: too many backups in one second", dir.join(name).display())))
 }
 
 /// Deletes backups last written more than `max_age` before `now`, those past the newest `keep` of a
@@ -248,13 +315,94 @@ mod tests {
         kept.sort();
         assert_eq!(names(&dir), kept);
 
-        let again = write_backup(&dir, "보고서.20261203-090506.hwpx", b"x", KEEP).unwrap_err();
-        assert_eq!(again.kind(), io::ErrorKind::AlreadyExists);
-        assert_eq!(fs::read(dir.join("보고서.20261203-090506.hwpx")).unwrap(), [6]);
-
         let bad = write_backup(&dir, "../보고서.20261203-090508.hwpx", b"x", KEEP).unwrap_err();
         assert_eq!(bad.kind(), io::ErrorKind::InvalidInput);
         assert_eq!(names(&dir), kept);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn hwp_backup_names_may_carry_a_number_after_the_time() {
+        assert!(valid_backup_name("a.20261203-090507-1.hwp"));
+        assert!(valid_backup_name("a.20261203-090507-99.hwpx"));
+        for bad in [
+            "a.20261203-090507-0.hwp",
+            "a.20261203-090507-01.hwp",
+            "a.20261203-090507-100.hwp",
+            "a.20261203-090507-.hwp",
+            "a.20261203-090507-1a.hwp",
+        ] {
+            assert!(!valid_backup_name(bad), "{bad}");
+        }
+        assert!(valid_backup_name(&format!("{}.20261203-090507-99.hwp", "가".repeat(76))));
+        assert!(!valid_backup_name(&format!("{}.20261203-090507-99.hwp", "가".repeat(90))));
+    }
+
+    #[test]
+    fn hwp_backup_a_second_backup_in_the_same_second_gets_a_number() {
+        let dir = temp("same-second");
+        let base = "보고서.20261203-090506.hwpx";
+        let mut written = Vec::new();
+        for n in 0..4u8 {
+            let path = write_backup(&dir, base, &[n], KEEP).unwrap();
+            assert_eq!(fs::read(&path).unwrap(), [n]);
+            written.push(path);
+        }
+        assert_eq!(written[0], dir.join(base));
+        for (n, path) in written.iter().enumerate().skip(1) {
+            assert_eq!(*path, dir.join(format!("보고서.20261203-090506-{n}.hwpx")));
+        }
+
+        let full = temp("same-second-full");
+        write_backup(&full, base, b"x", 200).unwrap();
+        for _ in 1..=99 {
+            write_backup(&full, base, b"x", 200).unwrap();
+        }
+        let count = names(&full).len();
+        assert_eq!(count, 100);
+        let err = write_backup(&full, base, b"x", 200).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(names(&full).len(), count);
+        fs::remove_dir_all(&dir).unwrap();
+        fs::remove_dir_all(&full).unwrap();
+    }
+
+    #[test]
+    fn hwp_backup_numbered_backups_are_newer_than_the_plain_one() {
+        let dir = temp("numbered");
+        let base = "a.20261203-090506.hwp";
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(base), b"x").unwrap();
+        for n in 1..=10 {
+            fs::write(dir.join(numbered(base, n)), b"x").unwrap();
+        }
+        assert_eq!(trim(&dir, 2, None), 9);
+        assert_eq!(names(&dir), ["a.20261203-090506-10.hwp", "a.20261203-090506-9.hwp"]);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn hwp_backup_canonical_paths_drop_the_verbatim_prefix() {
+        assert_eq!(strip_verbatim(r"\\?\C:\a\b.hwp"), r"C:\a\b.hwp");
+        assert_eq!(strip_verbatim(r"\\?\UNC\srv\share\a.hwp"), r"\\srv\share\a.hwp");
+        assert_eq!(strip_verbatim(r"\\?\Volume{x}\a"), r"\\?\Volume{x}\a");
+        assert_eq!(strip_verbatim("/home/a.hwp"), "/home/a.hwp");
+        let missing = temp("missing").join("none.hwp");
+        let missing = path_string(&missing);
+        assert_eq!(canonical_path_of(&missing), missing);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn hwp_backup_canonical_paths_match_whatever_case_a_file_is_opened_with() {
+        let dir = temp("canon");
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("Doc.hwp");
+        fs::write(&file, b"x").unwrap();
+        let original = path_string(&file);
+        let upper = original.to_uppercase();
+        assert_eq!(canonical_path_of(&upper), canonical_path_of(&original));
+        assert!(!canonical_path_of(&upper).starts_with(r"\\?\"));
         fs::remove_dir_all(&dir).unwrap();
     }
 

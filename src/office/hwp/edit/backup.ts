@@ -2,18 +2,23 @@
 // keeps them in app_data_dir/hwp-backups/<key>/ and checks both parts again.
 import { sha256Hex } from "./hash";
 
-/** The folder of a document's backups: 16 hex digits of its path's hash, so same-named files keep apart. */
+/**
+ * The folder of a document's backups: 16 hex digits of its path's hash, so same-named files keep
+ * apart. Pass the real path (`platform.canonicalPath`) so one file has one folder.
+ */
 export async function backupKey(path: string): Promise<string> {
   return (await sha256Hex(path)).slice(0, 16);
 }
 
-const MAX_NAME_BYTES = 255;
+// Rust takes names up to 255 bytes and adds `-1`..`-99` after the time when a backup of the same
+// second exists; 252 leaves room for those 3 bytes.
+const MAX_NAME_BYTES = 252;
 const utf8 = new TextEncoder();
 const two = (n: number) => String(n).padStart(2, "0");
 
 /**
  * `<stem>.<yyyyMMdd-HHmmss>.<ext>` in local time, ext in lowercase. Characters a backup name may not
- * hold (path separators, `:`, control characters) become `_`, and a long stem is cut to fit 255 bytes.
+ * hold (path separators, `:`, control characters) become `_`, and a long stem is cut to fit 252 bytes.
  */
 export function backupName(name: string, now: Date): string {
   const dot = name.lastIndexOf(".");
