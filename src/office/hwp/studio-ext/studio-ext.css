@@ -17,6 +17,11 @@
   display: none !important;
 }
 
+/* Ctrl+F1 runs the cycle now; the studio's label on its basic item would be wrong (only ours shows it). */
+.md-item[data-cmd="view:toolbox-basic"] > .md-shortcut {
+  display: none !important;
+}
+
 .menu-item.va-tab[hidden] {
   display: none !important;
 }

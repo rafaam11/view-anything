@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { currentStage, cycleToolbox, installToolbox, nextStage, type ToolboxStage } from "../src/office/hwp/studio-ext/toolbox";
 import { HWP_TOOLBOX_HIDE_BASIC, HWP_TOOLBOX_HIDE_FORMAT, HWP_TOOLBOX_SHOW } from "../src/ui/strings";
@@ -122,6 +123,12 @@ test("the menu item is first in the 도구 상자 panel and shows Ctrl+F1", () =
   expect(panel?.firstElementChild).toBe(item());
   expect(item()?.getAttribute("role")).toBe("menuitem");
   expect(item()?.querySelector(".md-shortcut")?.textContent).toBe("Ctrl+F1");
+});
+
+test("studio-ext.css hides the studio's own toolbox button and its Ctrl+F1 label on the basic item", () => {
+  const css = readFileSync("src/office/hwp/studio-ext/studio-ext.css", "utf8");
+  expect(css).toMatch(/#toolbox-basic-toggle\s*\{\s*display:\s*none\s*!important;/);
+  expect(css).toMatch(/\.md-item\[data-cmd="view:toolbox-basic"\]\s*>\s*\.md-shortcut\s*\{\s*display:\s*none\s*!important;/);
 });
 
 test("cleanup removes what was added and stops refreshing", async () => {
