@@ -29,10 +29,18 @@ const state = vi.hoisted(() => ({
   notices: [] as [string, string][],
   /** The file cannot be read (it was deleted, or the disk is gone). */
   readFails: false,
+  /** Questions asked with confirmDanger, as [text, label]. */
+  dangers: [] as [string, string | undefined][],
+  /** readFileRaw never answers. */
+  readHangs: false,
+  /** How many times the file was read. */
+  reads: 0,
 }));
 vi.mock("../src/platform", () => ({ platform: {
   fileSize: async () => state.size >= 0 ? state.size : state.bytes.length,
   readFileRaw: async () => {
+    state.reads++;
+    if (state.readHangs) return new Promise<ArrayBuffer>(() => {});
     if (state.readFails) throw new Error("the file is gone");
     return state.bytes.slice().buffer;
   },
@@ -56,6 +64,7 @@ vi.mock("../src/platform", () => ({ platform: {
   copyText: async () => {},
   setWindowTitle: async (title: string) => { state.titles.push(title); },
   confirmDiscard: async (text: string, label?: string) => { state.asked.push([text, label]); return state.decide ? state.decide() : state.answer; },
+  confirmDanger: async (text: string, label?: string) => { state.dangers.push([text, label]); return false; },
   onCloseRequested: async (allow: () => Promise<boolean>) => { state.close = allow; },
 } }));
 vi.mock("@rhwp/core/rhwp_bg.wasm?url", () => ({ default: "/assets/rhwp_bg-T.wasm" }));
@@ -139,7 +148,7 @@ vi.mock("../src/office/hwp/edit/studio-host", async importOriginal => {
 
 import { OPEN_EVENT } from "../src/open-route";
 import { backupKey } from "../src/office/hwp/edit/backup";
-import { EDIT_MAX_BYTES, ENTRY_TIMEOUT_MS, enterEdit, VERIFY_TIMEOUT_MS } from "../src/office/hwp/edit/edit-mode";
+import { EDIT_MAX_BYTES, ENTRY_TIMEOUT_MS, enterEdit, REREAD_TIMEOUT_MS, verifyTimeoutMs } from "../src/office/hwp/edit/edit-mode";
 import { sha256Hex } from "../src/office/hwp/edit/hash";
 import { BEAT_MS, type FoundDraft, recordDraft } from "../src/office/hwp/edit/recovery";
 import { RpcError, StudioConnectError } from "../src/office/hwp/edit/studio-host";
@@ -148,7 +157,7 @@ import viewer from "../src/office/hwp/viewer";
 import { approveUpdateUnload, lockUpdateInput, updateDirty } from "../src/update/guard";
 import {
   CONFLICT_EDIT_MODE, DISCARD, DISCARD_CLOSE, HWP_BACKUP_FAILED, HWP_EDIT_FAILED, HWP_HWP3_SAVE_AS,
-  HWP_RECOVERED_CHANGED_SAVE_AS, HWP_RECOVERED_HWP_SAVE_AS, HWP_SAVING, HWP_STUDIO_LOAD, HWP_STUDIO_TIMEOUT, HWP_VERIFY_FAILED,
+  HWP_RECOVERED_CHANGED_SAVE_AS, HWP_RECOVERED_HWP_SAVE_AS, HWP_SAVE_ANYWAY, HWP_SAVING, HWP_STUDIO_LOAD, HWP_STUDIO_TIMEOUT, HWP_UNVERIFIED, HWP_VERIFY_FAILED,
   SAVED,
 } from "../src/ui/strings";
 
@@ -205,6 +214,7 @@ beforeEach(() => {
   Object.assign(state, {
     size: -1, alerts: [], titles: [], asked: [], answer: true, decide: null, opened: [], close: null,
     backups: [], hold: null, pick: null, dirs: [], shown: [], notices: [], readFails: false,
+    dangers: [], readHangs: false, reads: 0,
   });
   Object.assign(studio, { log: [], hosts: [], fail: null, answer: studio.loaded, calls: [], wasmUrl: "", disposed: 0, draft: null });
   Object.assign(drafts, { rows: {}, deleted: [] });
@@ -474,6 +484,9 @@ test("the editor takes input again after a save that fails, throws or is cancell
   expect(inert(frame)).toBe(false);
 });
 
+test.each([[0, 60_000], [1, 61_000], [1024 * 1024, 61_000], [1024 * 1024 + 1, 62_000], [100 * 1024 * 1024, 160_000]])(
+  "verifyTimeoutMs(%i) is %i", (n, ms) => { expect(verifyTimeoutMs(n)).toBe(ms); });
+
 test("a save whose check never answers ends unverified after its time, and the next save can run (I1)", async () => {
   const { frame } = await edit();
   host().set(true);
@@ -487,11 +500,12 @@ test("a save whose check never answers ends unverified after its time, and the n
   expect(inert(frame)).toBe(true);
   expect(handler().disabledReason("save")).toBe(HWP_SAVING);
 
-  await vi.advanceTimersByTimeAsync(VERIFY_TIMEOUT_MS);
+  const timeout = verifyTimeoutMs(check.document!.byteLength);
+  await vi.advanceTimersByTimeAsync(timeout);
   expect(check.terminated).toBe(true);
   await vi.waitFor(() => { expect(inert(frame)).toBe(false); });
   expect(handler().disabledReason("save")).toBeNull();
-  expect(state.alerts).toEqual([`${HWP_VERIFY_FAILED} ${ENGINE_TIMEOUT(VERIFY_TIMEOUT_MS)}`]);
+  expect(state.alerts).toEqual([`${HWP_VERIFY_FAILED} ${ENGINE_TIMEOUT(timeout)}`]);
   expect(state.backups).toEqual([]);
   expect(state.bytes).toEqual(SAMPLE);
 
@@ -522,7 +536,8 @@ test("a file saved and checked stays saved when the studio cannot be told, and t
 test("a save over a file changed on disk is refused, and 편집 끝내기 shows the file as it is now (M1)", async () => {
   const { el } = await edit();
   host().set(true);
-  const changed = new Uint8Array([7, 7, 7]);
+  // Another valid HWP document: the read view takes whatever is on disk when it is one.
+  const changed = new Uint8Array(readFileSync(resolve(__dirname, "fixtures/hwp/sample.hwp")));
   state.bytes = changed;
   handler().run("save");
   await vi.waitFor(() => { expect(state.notices).toEqual([[CONFLICT_EDIT_MODE, "warning"]]); });
@@ -549,6 +564,61 @@ test("after a conflict, 편집 끝내기 falls back to the bytes it had when the
   await vi.waitFor(() => { expect(el.querySelector(".hwp-pages")).not.toBeNull(); });
   expect(FakeWorker.all.at(-1)!.document).toEqual(SAMPLE);
   expect(state.alerts).toEqual([]);
+});
+
+/** A save that finds the file changed on disk, leaving the window with `state.bytes` set to `onDisk`. */
+async function conflictWith(onDisk: Uint8Array) {
+  const opened = await edit();
+  host().set(true);
+  state.bytes = onDisk;
+  handler().run("save");
+  await vi.waitFor(() => { expect(state.notices).toEqual([[CONFLICT_EDIT_MODE, "warning"]]); });
+  await vi.waitFor(() => { expect(handler().disabledReason("finish")).toBeNull(); });
+  return opened;
+}
+
+test("after a conflict, 편집 끝내기 keeps its bytes when the file on disk is no longer an HWP document", async () => {
+  const { el } = await conflictWith(new Uint8Array([7, 7, 7]));
+  handler().run("finish");
+  await vi.waitFor(() => { expect(el.querySelector(".hwp-pages")).not.toBeNull(); });
+  expect(FakeWorker.all.at(-1)!.document).toEqual(SAMPLE);
+  expect(state.alerts).toEqual([]);
+});
+
+test("after a conflict, 편집 끝내기 keeps its bytes when the file on disk is over 100 MiB", async () => {
+  const { el } = await conflictWith(new Uint8Array(readFileSync(resolve(__dirname, "fixtures/hwp/sample.hwp"))));
+  state.size = EDIT_MAX_BYTES + 1;
+  const reads = state.reads;
+  handler().run("finish");
+  await vi.waitFor(() => { expect(el.querySelector(".hwp-pages")).not.toBeNull(); });
+  expect(FakeWorker.all.at(-1)!.document).toEqual(SAMPLE);
+  expect(state.reads).toBe(reads);
+  expect(state.alerts).toEqual([]);
+});
+
+test("after a conflict, 편집 끝내기 keeps its bytes when reading the file takes over 30 s", async () => {
+  const { el } = await conflictWith(new Uint8Array(readFileSync(resolve(__dirname, "fixtures/hwp/sample.hwp"))));
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  state.readHangs = true;
+  handler().run("finish");
+  await vi.advanceTimersByTimeAsync(REREAD_TIMEOUT_MS);
+  await vi.waitFor(() => { expect(el.querySelector(".hwp-pages")).not.toBeNull(); });
+  expect(FakeWorker.all.at(-1)!.document).toEqual(SAMPLE);
+  expect(state.alerts).toEqual([]);
+});
+
+test("a confirmation to keep an unverified copy names why it could not be checked", async () => {
+  await edit();
+  host().set(true);
+  FakeWorker.reply = { type: "failed", code: "corrupt", detail: "" };
+  state.pick = async () => "C:\\docs\\copy.hwpx";
+  handler().run("save-as");
+  await vi.waitFor(() => { expect(state.dangers).toHaveLength(1); });
+  const [text, label] = state.dangers[0];
+  expect(label).toBe(HWP_SAVE_ANYWAY);
+  expect(text.startsWith(`${HWP_UNVERIFIED}\n${HWP_VERIFY_FAILED} `)).toBe(true);
+  expect(text.endsWith("\nC:\\docs\\copy.hwpx")).toBe(true);
+  expect(text.split("\n")).toHaveLength(3);
 });
 
 test("편집 끝내기 without a conflict hands back the bytes it has, without reading the disk again", async () => {

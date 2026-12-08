@@ -91,3 +91,6 @@ export function errorMessage(e: unknown): string {
   const text = (e instanceof Error ? e.message : String(e)).replace(/^Error: /, "").trim();
   return text || "알 수 없는 오류";
 }
+
+/** The edit module itself could not be loaded (its English import error goes to the console). */
+export const HWP_EDIT_LOAD_FAILED = "편집 기능을 불러오지 못했습니다.";

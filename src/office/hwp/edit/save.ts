@@ -39,7 +39,7 @@ export interface SaveIo {
   deleteDraft(): Promise<void>;
   pickPath(name: string, format: "hwp" | "hwpx"): Promise<string | null>;
   confirmLoss(lines: string[]): Promise<boolean>;
-  confirmUnverified(path: string): Promise<boolean>;
+  confirmUnverified(path: string, reason: string): Promise<boolean>;
   alert(t: string): Promise<void>;
   notice(t: string, kind: "info" | "warning"): Promise<void>;
   toast(t: string): void;
@@ -198,9 +198,10 @@ export function createSaver(state: SaveState, io: SaveIo, dirty: () => boolean):
         return false;
       }
     };
-    if (await unverified(out)) {
+    const why = await unverified(out);
+    if (why) {
       // Written only when asked to, and the window stays on the file it was on.
-      if (!await io.confirmUnverified(path)) return "cancelled";
+      if (!await io.confirmUnverified(path, why)) return "cancelled";
       if (!await write()) return "failed";
       io.toast(`${SAVED}: ${path}`);
       return "written-unverified";

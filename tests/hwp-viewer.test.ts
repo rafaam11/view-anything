@@ -50,7 +50,7 @@ vi.mock("../src/ui/dialog", async importOriginal => ({
 import { sha256Hex } from "../src/office/hwp/edit/hash";
 import { findDraft, recordDraft } from "../src/office/hwp/edit/recovery";
 import viewer, { COPIED_ALL, COPY_EMPTY, COPY_STOPPED, ENGINE_STOPPED, failureMessage, PAGE_FAILED, readView } from "../src/office/hwp/viewer";
-import { HWP_DRAFT_DISCARD, HWP_EDIT, HWP_EDIT_FAILED } from "../src/ui/strings";
+import { HWP_DRAFT_DISCARD, HWP_EDIT, HWP_EDIT_FAILED, HWP_EDIT_LOAD_FAILED } from "../src/ui/strings";
 
 const A4: PageSize = { width: 793.7, height: 1122.5 };
 const CFB = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1];
@@ -510,14 +510,18 @@ test("an engine that stops leaves a banner and asks nothing more", async () => {
   expect(second.w.terminated).toBe(true);
 });
 
-test("an edit chunk that cannot be loaded is reported and the read view comes back", async () => {
+test("an edit chunk that cannot be loaded is reported in Korean and the read view comes back", async () => {
+  const logged = vi.spyOn(console, "error").mockImplementation(() => {});
   const { root, w } = await open([A4, A4]);
   const edit = [...root.querySelectorAll("button")].find(b => b.textContent === HWP_EDIT)!;
   edit.click();
   await vi.waitFor(() => expect(root.querySelector(".hwp-pages")).not.toBeNull());
   expect(state.alerts).toHaveLength(1);
-  // Vitest wraps the factory's error in its own message, so only the prefix is checked.
-  expect(state.alerts[0].startsWith(`${HWP_EDIT_FAILED} `)).toBe(true);
+  // The module never loaded: a Korean sentence, with the English import error left to the console.
+  expect(state.alerts[0]).toBe(`${HWP_EDIT_FAILED} ${HWP_EDIT_LOAD_FAILED}`);
+  expect(state.alerts[0]).not.toMatch(/[A-Za-z]/);
+  expect(logged).toHaveBeenCalledWith(expect.anything());
+  logged.mockRestore();
   expect(w.terminated).toBe(true);
   expect(FakeWorker.all).toHaveLength(2);
   expect(worker().terminated).toBe(false);

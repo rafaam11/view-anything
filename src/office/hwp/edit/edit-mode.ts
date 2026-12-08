@@ -12,7 +12,7 @@ import {
 } from "../../../ui/strings";
 import { toast } from "../../../ui/toast";
 import { openExternalLink } from "../../links";
-import type { HwpContainer } from "../guard";
+import { checkHwpBytes, type HwpContainer } from "../guard";
 import { openInWorker } from "../open-worker";
 import type { VaFileCommand, VaHostHandler } from "../studio-ext/contract";
 import { backupKey, backupName } from "./backup";
@@ -30,8 +30,12 @@ export { studioErrorMessage } from "./studio-host";
 export const EDIT_MAX_BYTES = 100 * 1024 * 1024;
 /** How long a connected studio has to answer `ready` and open the document. */
 export const ENTRY_TIMEOUT_MS = 30_000;
-/** How long a save's check may take to open the export again; the save stops when it has not. */
-export const VERIFY_TIMEOUT_MS = 60_000;
+/** How long a save's check may take to open an export of this size again; the save stops when it has not. */
+export function verifyTimeoutMs(byteLength: number): number {
+  return 60_000 + 1_000 * Math.ceil(byteLength / (1024 * 1024));
+}
+/** How long reading the file again after a conflict may take; past it the window's own bytes are used. */
+export const REREAD_TIMEOUT_MS = 30_000;
 
 export interface EditOptions {
   path: string;
@@ -71,6 +75,25 @@ function within<T>(work: Promise<T>, ms: number): Promise<T> {
   });
 }
 
+/**
+ * The file on disk as the read view would open it, or null when it is too big, not an HWP document
+ * any more, cannot be read or takes over REREAD_TIMEOUT_MS. A read finishing late is dropped.
+ */
+async function rereadDisk(path: string): Promise<{ bytes: Uint8Array; format: HwpContainer } | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), REREAD_TIMEOUT_MS); });
+  const read = (async () => {
+    if (await platform.fileSize(path) > EDIT_MAX_BYTES) return null;
+    const bytes = new Uint8Array(await platform.readFileRaw(path));
+    return { bytes, format: checkHwpBytes(bytes) };
+  })().catch(() => null);
+  try {
+    return await Promise.race([read, timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** 다른 이름으로 저장's suggestion: "<name>-copy.<format>" beside the file. */
 function copyPath(path: string, format: "hwp" | "hwpx"): string {
   const cut = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1;
@@ -91,7 +114,7 @@ function saveIo(studio: () => StudioConnection, path: () => string, deleteDraft:
     async verifyPages(b) {
       // The worker takes the buffer it is given, so it gets a copy. One that does not answer in
       // time is terminated, and the save stops unverified.
-      const { worker, sizes } = await openInWorker(new Uint8Array(b).buffer, VERIFY_TIMEOUT_MS);
+      const { worker, sizes } = await openInWorker(new Uint8Array(b).buffer, verifyTimeoutMs(b.byteLength));
       worker.terminate();
       return sizes.length;
     },
@@ -115,7 +138,7 @@ function saveIo(studio: () => StudioConnection, path: () => string, deleteDraft:
       filters: [{ name: HWP_FILE_TYPE, extensions: format === "hwpx" ? ["hwpx", "hwp"] : ["hwp", "hwpx"] }],
     }),
     confirmLoss: lines => platform.confirmDanger([HWP_LOSS_CONFIRM, ...lines].join("\n"), HWP_SAVE_ANYWAY),
-    confirmUnverified: p => platform.confirmDanger(`${HWP_UNVERIFIED}\n${p}`, HWP_SAVE_ANYWAY),
+    confirmUnverified: (p, reason) => platform.confirmDanger(`${HWP_UNVERIFIED}\n${reason}\n${p}`, HWP_SAVE_ANYWAY),
     alert: t => platform.alert(t),
     notice: (t, kind) => platform.notice(t, kind),
     toast: t => toast(t),
@@ -234,11 +257,12 @@ export async function enterEdit(root: HTMLElement, o: EditOptions): Promise<Edit
     const { path, name, base, format } = saver.state;
     dispose();
     void dropDrafts();
-    // After a conflict the read view shows the file as it is now; the bytes this window last had
-    // when it cannot be read.
-    const bytes = conflicted ? await platform.readFileRaw(path).then(b => new Uint8Array(b), () => base) : base;
     // HWP 3 stays HWP 3 until it is saved under another name.
-    o.onExit({ path, name, bytes, format: path === o.path ? o.format : format });
+    const own = path === o.path ? o.format : format;
+    // After a conflict the read view shows the file as it is now when that is still a document edit
+    // mode takes; otherwise the bytes this window last had.
+    const now = conflicted ? await rereadDisk(path) : null;
+    o.onExit(now ? { path, name, ...now } : { path, name, bytes: base, format: own });
     return true;
   };
   /** The leave in progress: a second 편집 끝내기 while its question is open gets the same answer. */

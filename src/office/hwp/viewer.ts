@@ -9,7 +9,7 @@ import { documentBar } from "../../ui/chrome";
 import { showDialog } from "../../ui/dialog";
 import { textButton } from "../../ui/icons";
 import {
-  DISCARD_CLOSE, errorMessage, HWP_DISCARD_EDIT, HWP_DRAFT_DISCARD, HWP_DRAFT_FOUND, HWP_EDIT, HWP_EDIT_FAILED, HWP_EDIT_TITLE,
+  DISCARD_CLOSE, errorMessage, HWP_DISCARD_EDIT, HWP_DRAFT_DISCARD, HWP_DRAFT_FOUND, HWP_EDIT, HWP_EDIT_FAILED, HWP_EDIT_LOAD_FAILED, HWP_EDIT_TITLE,
   HWP_RECOVER,
 } from "../../ui/strings";
 import { toast } from "../../ui/toast";
@@ -332,7 +332,8 @@ const viewer: Viewer = {
         found = null;
       } catch (e) {
         // Once loaded, edit mode words the studio's errors in Korean (their English detail is logged).
-        report(`${HWP_EDIT_FAILED} ${mode ? mode.studioErrorMessage(e) : errorMessage(e)}`);
+        if (!mode) console.error(e);
+        report(`${HWP_EDIT_FAILED} ${mode ? mode.studioErrorMessage(e) : HWP_EDIT_LOAD_FAILED}`);
         await backToRead();
       } finally {
         entering = false;

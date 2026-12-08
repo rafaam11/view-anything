@@ -40,7 +40,7 @@ function setup(o: { state?: Partial<SaveState>; dirty?: boolean } = {}) {
     deleteDraft: vi.fn(async () => {}),
     pickPath: vi.fn(async (_name: string, _format: "hwp" | "hwpx"): Promise<string | null> => "C:/docs/사본.hwpx"),
     confirmLoss: vi.fn(async (_lines: string[]) => true),
-    confirmUnverified: vi.fn(async (_path: string) => false),
+    confirmUnverified: vi.fn(async (_path: string, _reason: string) => false),
     alert: vi.fn(async (_t: string) => {}),
     notice: vi.fn(async (_t: string, _kind: "info" | "warning") => {}),
     toast: vi.fn((_t: string) => {}),
@@ -269,7 +269,7 @@ test("save as of a document that cannot be verified writes it only when asked to
   const { disk, io, saver } = setup();
   io.verifyPages.mockRejectedValue(new Error("corrupt"));
   expect(await saver.saveAs()).toBe("cancelled");
-  expect(io.confirmUnverified).toHaveBeenCalledWith("C:/docs/사본.hwpx");
+  expect(io.confirmUnverified).toHaveBeenCalledWith("C:/docs/사본.hwpx", `${HWP_VERIFY_FAILED} corrupt`);
   expect(io.writeNew).not.toHaveBeenCalled();
 
   io.confirmUnverified.mockResolvedValue(true);
@@ -287,7 +287,7 @@ test("save as to a page count that differs is treated as unverified", async () =
   const { io, saver } = setup();
   io.verifyPages.mockResolvedValue(5);
   expect(await saver.saveAs()).toBe("cancelled");
-  expect(io.confirmUnverified).toHaveBeenCalledWith("C:/docs/사본.hwpx");
+  expect(io.confirmUnverified).toHaveBeenCalledWith("C:/docs/사본.hwpx", expect.stringMatching(/\S/));
   expect(io.writeNew).not.toHaveBeenCalled();
 });
 
