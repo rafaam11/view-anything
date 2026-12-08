@@ -39,6 +39,8 @@ const FILE_KEYS = new Map([
 /** Alt+V is 다른 이름으로 저장, unless T comes within this time (투명 선). */
 const ALT_V = "Alt+KeyV";
 const ALT_V_MS = 650;
+/** Ctrl+Shift+S in an F5 cell block is this, not 다른 이름으로 저장. */
+const BLOCK_SUM = "table:block-sum";
 
 /**
  * The app window's keys (src/main.ts), with the e.key it reads there. Sent as that key, not the
@@ -234,6 +236,12 @@ export function installKeys(
     guard.reset();
 
     if (altV !== undefined) {
+      if (e.code === "Escape" && !e.ctrlKey && !e.shiftKey && !e.altKey && !e.metaKey) {
+        // Cancels the wait: no save, and no composition to guard (Escape is never the IME's).
+        consume(e);
+        endAltV();
+        return;
+      }
       guard.arm(e);
       consume(e);
       if (e.repeat) return;
@@ -263,6 +271,12 @@ export function installKeys(
 
     const combo = comboOf(e);
     const file = fileKeys.get(combo);
+    // F5 cell block: upstream's resolveCellBlockCtrlShiftS. The sum is taken here, with the other file keys.
+    if (file === "ext:va-save-as" && automation.getContext().inCellSelectionMode && automation.isEnabled(BLOCK_SUM)) {
+      consume(e);
+      if (!e.repeat) automation.execute(BLOCK_SUM, undefined, DIALOG);
+      return;
+    }
     if (file || combo === ALT_V) {
       consume(e);
       if (e.repeat) return;
@@ -320,10 +334,24 @@ export function installKeys(
     onImeEvent(e);
   };
 
+  // The chord has no time limit, but it ends when the window loses the keyboard or the pointer moves the caret.
+  const endChord = () => {
+    chord = false;
+  };
+  const onHidden = () => {
+    if (win.document.hidden) endChord();
+  };
+
   win.addEventListener("keydown", onKeyDown, true);
   win.addEventListener("compositionend", onCompositionEnd, true);
+  win.addEventListener("blur", endChord);
+  win.addEventListener("mousedown", endChord, true);
+  win.document.addEventListener("visibilitychange", onHidden);
   for (const type of IME_EVENTS) win.addEventListener(type, onImeEvent, true);
   return () => {
+    win.removeEventListener("blur", endChord);
+    win.removeEventListener("mousedown", endChord, true);
+    win.document.removeEventListener("visibilitychange", onHidden);
     win.removeEventListener("keydown", onKeyDown, true);
     win.removeEventListener("compositionend", onCompositionEnd, true);
     for (const type of IME_EVENTS) win.removeEventListener(type, onImeEvent, true);

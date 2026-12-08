@@ -112,6 +112,17 @@ test("Alt pressed and released alone focuses the first menu title", () => {
   expect(document.activeElement).toBe(title("file"));
 });
 
+test.each(["blur", "visibilitychange"])("Alt down, then %s, then Alt up does not focus the menu", (type) => {
+  press(window, "Alt", { altKey: true });
+  if (type === "visibilitychange") {
+    Object.defineProperty(document, "hidden", { configurable: true, value: true });
+    document.dispatchEvent(new Event(type));
+    Reflect.deleteProperty(document, "hidden");
+  } else window.dispatchEvent(new Event(type));
+  release(window, "Alt");
+  expect(document.activeElement).not.toBe(title("file"));
+});
+
 test("a key between Alt down and up cancels the focus move, with the real keys installed", () => {
   const automation = fakeAutomation();
   const off = installKeys(window, { automation, handler: () => null });

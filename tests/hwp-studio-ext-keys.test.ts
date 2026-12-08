@@ -192,6 +192,74 @@ test("Alt+V alone saves under another name after 650 ms", () => {
   expect(ids()).toEqual(["ext:va-save-as"]);
 });
 
+test("Alt+V, then Escape cancels: nothing is saved and the Escape is taken", () => {
+  altV();
+  const esc = press({ code: "Escape", key: "Escape" });
+  expect(esc.defaultPrevented).toBe(true);
+  vi.advanceTimersByTime(1000);
+  expect(ids()).toEqual([]);
+  expect(passed).toEqual([]);
+  // The wait is over: the next key is an ordinary key.
+  expect(press({ code: "KeyX", key: "x" }).defaultPrevented).toBe(false);
+});
+
+// --- Ctrl+Shift+S in an F5 cell block ---
+
+test("Ctrl+Shift+S in an F5 cell block runs the block sum", () => {
+  dispose();
+  automation = fakeAutomation({ inCellSelectionMode: true });
+  dispose = installKeys(window, { automation, handler: () => handler, userAgent: WINDOWS_UA });
+  const e = press({ code: "KeyS", key: "S", ctrlKey: true, shiftKey: true });
+  expect(e.defaultPrevented).toBe(true);
+  expect(automation.calls).toEqual([["table:block-sum", undefined, { allowDialog: true }]]);
+  expect(passed).toEqual([]);
+});
+
+test("Ctrl+Shift+S in a cell block whose sum cannot run still saves under another name", () => {
+  dispose();
+  automation = fakeAutomation({ inCellSelectionMode: true });
+  automation.enabled["table:block-sum"] = false;
+  dispose = installKeys(window, { automation, handler: () => handler, userAgent: WINDOWS_UA });
+  const e = press({ code: "KeyS", key: "S", ctrlKey: true, shiftKey: true });
+  expect(e.defaultPrevented).toBe(true);
+  expect(ids()).toEqual(["ext:va-save-as"]);
+});
+
+// --- A chord ends when the window loses the keyboard ---
+
+function hide(): void {
+  Object.defineProperty(document, "hidden", { configurable: true, value: true });
+  document.dispatchEvent(new Event("visibilitychange"));
+  Reflect.deleteProperty(document, "hidden");
+}
+const leave: Record<string, () => void> = {
+  blur: () => window.dispatchEvent(new Event("blur")),
+  mousedown: () => document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true })),
+  visibilitychange: hide,
+};
+
+test.each(["blur", "mousedown", "visibilitychange"])("Ctrl+N, then %s ends the chord", (type) => {
+  ctrlN();
+  leave[type]();
+  const t = press({ code: "KeyT", key: "t" });
+  expect(t.defaultPrevented).toBe(false);
+  expect(ids()).toEqual([]);
+});
+
+test("the returned cleanup removes the blur, mousedown and visibilitychange listeners", () => {
+  // Spies call through, so the real listeners come off too.
+  const adds = [vi.spyOn(window, "addEventListener"), vi.spyOn(document, "addEventListener")];
+  const removes = [vi.spyOn(window, "removeEventListener"), vi.spyOn(document, "removeEventListener")];
+  const off = installKeys(window, { automation, handler: () => handler, userAgent: WINDOWS_UA });
+  off();
+  const names = (spies: typeof adds, who: number) => spies[who].mock.calls.map((c) => c[0]);
+  for (const [who, type] of [[0, "blur"], [0, "mousedown"], [1, "visibilitychange"]] as const) {
+    expect(names(adds, who)).toContain(type);
+    expect(names(removes, who)).toContain(type);
+  }
+  for (const s of [...adds, ...removes]) s.mockRestore();
+});
+
 // --- App keys ---
 
 test.each([

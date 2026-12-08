@@ -225,6 +225,13 @@ export function installMenuKeys(doc: Document, focusEditor: () => void): MenuKey
   const onMouseDown = () => {
     altArmed = false;
   };
+  // Alt+Tab away: the Alt keyup then goes to another window, and the one after the return is not "alone".
+  const onBlur = () => {
+    altArmed = false;
+  };
+  const onHidden = () => {
+    if (doc.hidden) altArmed = false;
+  };
 
   function focusFirst(): void {
     titlesOf()[0]?.focus();
@@ -233,12 +240,16 @@ export function installMenuKeys(doc: Document, focusEditor: () => void): MenuKey
   win.addEventListener("keydown", onKeyDown, true);
   win.addEventListener("keyup", onKeyUp, true);
   win.addEventListener("mousedown", onMouseDown, true);
+  win.addEventListener("blur", onBlur);
+  doc.addEventListener("visibilitychange", onHidden);
   return {
     focusFirst,
     dispose() {
       win.removeEventListener("keydown", onKeyDown, true);
       win.removeEventListener("keyup", onKeyUp, true);
       win.removeEventListener("mousedown", onMouseDown, true);
+      win.removeEventListener("blur", onBlur);
+      doc.removeEventListener("visibilitychange", onHidden);
       bar.removeEventListener("focusin", onFocusIn);
       observer.disconnect();
     },
