@@ -299,14 +299,20 @@ const viewer: Viewer = {
       await drafts.delete(f.entry.draftId).catch(() => {});
     };
 
+    /** Bumped by every return to the read view and by 편집: a return that no longer holds the latest value was overtaken. */
+    let turn = 0;
     /** Back from edit mode, or after it failed to start: the read view of the current bytes. */
     const backToRead = async () => {
+      const mine = ++turn;
       bar.hidden = false;
       void platform.setWindowTitle(current.name).catch(() => {});
       try {
         const opened = await openInWorker(current.bytes.slice().buffer);
+        // 편집 or a newer return came first: the root is theirs now.
+        if (mine !== turn) { opened.worker.terminate(); return; }
         view = readView(root, current.bytes.buffer, opened.sizes, opened.worker);
       } catch (e) {
+        if (mine !== turn) return;
         report(errorMessage(e));
       }
       showNotice();
@@ -314,6 +320,7 @@ const viewer: Viewer = {
     const enter = async (recover?: FoundDraft) => {
       if (entering || session) return;
       entering = true;
+      turn++;
       view?.dispose(); view = null;
       root.replaceChildren(bar); bar.hidden = true;
       let mode: typeof import("./edit/edit-mode") | null = null;

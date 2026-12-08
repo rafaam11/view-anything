@@ -22,7 +22,22 @@ vi.mock("../src/platform", () => ({ platform: {
   confirmDiscard: async (text: string, label?: string) => { state.discards.push([text, label]); return state.discardAnswer; },
 } }));
 // The edit chunk fails to load, as it would when its file is missing: only the 편집 button imports it.
-vi.mock("../src/office/hwp/edit/edit-mode", () => { throw new Error("the edit chunk is missing"); });
+// A test that needs edit mode itself sets `editMode.available`.
+const editMode = vi.hoisted(() => ({
+  available: false,
+  entered: 0,
+  onExit: null as ((next: { format: string; path: string; name: string; bytes: Uint8Array }) => void) | null,
+}));
+vi.mock("../src/office/hwp/edit/edit-mode", () => {
+  if (!editMode.available) throw new Error("the edit chunk is missing");
+  return {
+    enterEdit: async (_root: HTMLElement, o: { onExit: typeof editMode.onExit }) => {
+      editMode.entered++; editMode.onExit = o.onExit;
+      return { dirty: false };
+    },
+    studioErrorMessage: (e: unknown) => String(e),
+  };
+});
 /** The studio's drafts (what the viewer reads and deletes) and the questions the viewer asks. */
 const drafts = vi.hoisted(() => ({
   rows: {} as Record<string, unknown>,
@@ -63,6 +78,8 @@ class FakeWorker {
   static all: FakeWorker[] = [];
   static reply: FromWorker = { type: "opened", format: "hwp", pages: [A4] };
   static throws = false;
+  /** While set, `open` waits for the test to send its answer. */
+  static hold = false;
   onmessage: ((e: MessageEvent<FromWorker>) => void) | null = null;
   onerror: ((e: ErrorEvent) => void) | null = null;
   sent: ToWorker[] = [];
@@ -73,7 +90,7 @@ class FakeWorker {
   }
   postMessage(message: ToWorker) {
     this.sent.push(message);
-    if (message.type === "open") queueMicrotask(() => this.send(FakeWorker.reply));
+    if (message.type === "open" && !FakeWorker.hold) queueMicrotask(() => this.send(FakeWorker.reply));
   }
   terminate() { this.terminated = true; }
   send(message: FromWorker) { this.onmessage?.({ data: message } as MessageEvent<FromWorker>); }
@@ -125,7 +142,8 @@ async function open(pages: PageSize[] = Array(10).fill(A4), path = "a.hwp") {
 beforeEach(() => {
   state.size = -1; state.opened = []; state.alerts = []; state.copied = []; state.copyFails = false;
   state.discards = []; state.discardAnswer = true; state.canon = {};
-  FakeWorker.all = []; FakeWorker.throws = false;
+  FakeWorker.all = []; FakeWorker.throws = false; FakeWorker.hold = false;
+  editMode.available = false; editMode.entered = 0; editMode.onExit = null;
   box.width = 900; box.height = 600;
   Object.assign(drafts, { rows: {}, deleted: [], dialogs: [], answer: null });
   localStorage.clear();
@@ -653,6 +671,51 @@ test("편집 with a draft asks 복구, 버리고 편집 or 취소 first; 취소 
   expect(localStorage.getItem("va.hwp.drafts.v1:d1")).toBeNull();
   expect(draftBannerIn(root)).toBeNull();
   expect(drafts.dialogs).toHaveLength(3);
+});
+
+/** Edit mode is entered and left again; the read view's reopen waits on the engine until the test answers. */
+async function leaveEditWhileReopening() {
+  editMode.available = true;
+  const { root } = await open();
+  editButton(root).click();
+  await vi.waitFor(() => expect(editMode.entered).toBe(1));
+  FakeWorker.hold = true;
+  const before = FakeWorker.all.length;
+  editMode.onExit!({ format: "hwp", path: "a.hwp", name: "a.hwp", bytes: new Uint8Array(state.bytes) });
+  await vi.waitFor(() => expect(FakeWorker.all).toHaveLength(before + 1));
+  return { root, reopening: worker() };
+}
+const settle = () => new Promise(r => setTimeout(r, 20));
+
+test("the latest return still shows the read view", async () => {
+  const { root, reopening } = await leaveEditWhileReopening();
+  FakeWorker.hold = false;
+  reopening.send({ type: "opened", format: "hwp", pages: [A4] });
+  await vi.waitFor(() => expect(root.querySelector(".office-body")).not.toBeNull());
+  expect(root.querySelector(".office-statusbar")).not.toBeNull();
+  expect(reopening.terminated).toBe(false);
+});
+
+test("edit during the return to the read view keeps the read view out", async () => {
+  const { root, reopening } = await leaveEditWhileReopening();
+  editButton(root).click();
+  await vi.waitFor(() => expect(editMode.entered).toBe(2));
+  reopening.send({ type: "opened", format: "hwp", pages: [A4] });
+  await vi.waitFor(() => expect(reopening.terminated).toBe(true));
+  await settle();
+  expect(root.querySelector(".office-body")).toBeNull();
+  expect(root.querySelector(".office-statusbar")).toBeNull();
+  expect(editMode.entered).toBe(2);
+});
+
+test("a failed overtaken return is not alerted", async () => {
+  const { root, reopening } = await leaveEditWhileReopening();
+  editButton(root).click();
+  await vi.waitFor(() => expect(editMode.entered).toBe(2));
+  reopening.send({ type: "failed", code: "corrupt", detail: "" });
+  await settle();
+  expect(state.alerts).toEqual([]);
+  expect(root.querySelector(".office-body")).toBeNull();
 });
 
 test("closing the window ends the worker", async () => {
