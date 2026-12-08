@@ -80,6 +80,15 @@
   background: var(--ui-selected);
 }
 
+.cp-item--disabled {
+  cursor: default;
+}
+
+.cp-item--disabled .cp-item-label,
+.cp-item--disabled .cp-item-shortcut {
+  color: var(--color-text-disabled);
+}
+
 .cp-item-label {
   font-size: 13px;
   color: var(--color-text);

@@ -1,0 +1,54 @@
+diff --git a/vendor/rhwp/rhwp-studio/src/styles/command-palette.css b/vendor/rhwp/rhwp-studio/src/styles/command-palette.css
+index da3e125..dfa4cc3 100644
+--- a/vendor/rhwp/rhwp-studio/src/styles/command-palette.css
++++ b/vendor/rhwp/rhwp-studio/src/styles/command-palette.css
+@@ -80,6 +80,15 @@
+   background: var(--ui-selected);
+ }
+ 
++.cp-item--disabled {
++  cursor: default;
++}
++
++.cp-item--disabled .cp-item-label,
++.cp-item--disabled .cp-item-shortcut {
++  color: var(--color-text-disabled);
++}
++
+ .cp-item-label {
+   font-size: 13px;
+   color: var(--color-text);
+diff --git a/vendor/rhwp/rhwp-studio/src/ui/command-palette.ts b/vendor/rhwp/rhwp-studio/src/ui/command-palette.ts
+index 49edc55..66c7bfe 100644
+--- a/vendor/rhwp/rhwp-studio/src/ui/command-palette.ts
++++ b/vendor/rhwp/rhwp-studio/src/ui/command-palette.ts
+@@ -128,7 +128,7 @@ export class CommandPalette {
+ 
+   // ─── private ────────────────────────────────────────────────
+ 
+-  /** 팔레트에 노출할 커맨드 목록 구성 (disabled 제외) */
++  /** 팔레트에 노출할 커맨드 목록 구성 (disabled도 포함하며 흐리게 표시하고 실행하지 않는다) */
+   private buildItems(): CommandDef[] {
+     const all: CommandDef[] = [];
+     for (const id of this.registry.getAllIds()) {
+@@ -176,7 +176,11 @@ export class CommandPalette {
+ 
+     filtered.forEach((def, idx) => {
+       const row = document.createElement('div');
+-      row.className = 'cp-item' + (idx === this.selectedIdx ? ' cp-item--selected' : '');
++      const disabled = !this.dispatcher.isEnabled(def.id);
++      row.className = 'cp-item'
++        + (idx === this.selectedIdx ? ' cp-item--selected' : '')
++        + (disabled ? ' cp-item--disabled' : '');
++      if (disabled) row.setAttribute('aria-disabled', 'true');
+       row.dataset.idx = String(idx);
+ 
+       const labelEl = document.createElement('span');
+@@ -237,6 +241,7 @@ export class CommandPalette {
+     const items = filtered ?? this.filter(this.input?.value ?? '');
+     const def = items[this.selectedIdx];
+     if (!def) return;
++    if (!this.dispatcher.isEnabled(def.id)) return; // 비활성: 열어 둔 채 아무것도 하지 않는다
+     this.close();
+     this.dispatcher.dispatch(def.id);
+   }

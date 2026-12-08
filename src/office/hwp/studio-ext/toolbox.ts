@@ -20,6 +20,11 @@ export function nextStage(stage: ToolboxStage | null): ToolboxStage {
   return stage ? NEXT[stage] : "all";
 }
 
+/** The name of the step that follows `stage` (LABEL is keyed by the current stage); shared by every surface. */
+function stepLabel(stage: ToolboxStage | null): string {
+  return stage ? LABEL[stage] : HWP_TOOLBOX_SHOW;
+}
+
 /** The stage the root attributes describe, or null for basic shown with format hidden or unset attributes. */
 export function currentStage(root: HTMLElement): ToolboxStage | null {
   const basic = root.dataset.toolboxBasic === "shown";
@@ -53,7 +58,10 @@ export function installToolbox(doc: Document, automation: AutomationLike): () =>
   const root = doc.documentElement;
   automation.registerCommand({
     id: CYCLE_ID,
-    label: HWP_TOOLBOX_SHOW,
+    // A getter: the command palette reads def.label each time it opens.
+    get label() {
+      return stepLabel(currentStage(root));
+    },
     shortcutLabel: SHORTCUT,
     execute: () => cycleToolbox(root, automation),
   });
@@ -81,8 +89,7 @@ export function installToolbox(doc: Document, automation: AutomationLike): () =>
 
   const refresh = () => {
     const stage = currentStage(root);
-    // LABEL is keyed by the current stage and already names the step that follows it.
-    const label = stage ? LABEL[stage] : HWP_TOOLBOX_SHOW;
+    const label = stepLabel(stage);
     // The chevron points up (collapse) while there is something to hide.
     button.classList.toggle("active", stage === "all" || stage === "format-only");
     button.setAttribute("aria-label", label);

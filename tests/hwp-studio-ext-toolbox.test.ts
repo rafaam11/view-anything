@@ -87,6 +87,15 @@ test("ext:va-toolbox-cycle is registered and cycles", () => {
   expect(currentStage(root)).toBe<ToolboxStage>("format-only");
 });
 
+test.each([
+  ["shown", "shown", HWP_TOOLBOX_HIDE_BASIC],
+  ["hidden", "shown", HWP_TOOLBOX_HIDE_FORMAT],
+  ["hidden", "hidden", HWP_TOOLBOX_SHOW],
+] as const)("command label names the next step (%s/%s)", (basic, format, label) => {
+  set(basic, format);
+  expect(automation.label("ext:va-toolbox-cycle")).toBe(label);
+});
+
 test("the button is the last child of the menu bar and names the next step", () => {
   const b = button();
   expect(b).not.toBeNull();

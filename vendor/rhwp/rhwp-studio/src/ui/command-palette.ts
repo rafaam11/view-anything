@@ -128,7 +128,7 @@ export class CommandPalette {
 
   // ─── private ────────────────────────────────────────────────
 
-  /** 팔레트에 노출할 커맨드 목록 구성 (disabled 제외) */
+  /** 팔레트에 노출할 커맨드 목록 구성 (disabled도 포함하며 흐리게 표시하고 실행하지 않는다) */
   private buildItems(): CommandDef[] {
     const all: CommandDef[] = [];
     for (const id of this.registry.getAllIds()) {
@@ -176,7 +176,11 @@ export class CommandPalette {
 
     filtered.forEach((def, idx) => {
       const row = document.createElement('div');
-      row.className = 'cp-item' + (idx === this.selectedIdx ? ' cp-item--selected' : '');
+      const disabled = !this.dispatcher.isEnabled(def.id);
+      row.className = 'cp-item'
+        + (idx === this.selectedIdx ? ' cp-item--selected' : '')
+        + (disabled ? ' cp-item--disabled' : '');
+      if (disabled) row.setAttribute('aria-disabled', 'true');
       row.dataset.idx = String(idx);
 
       const labelEl = document.createElement('span');
@@ -237,6 +241,7 @@ export class CommandPalette {
     const items = filtered ?? this.filter(this.input?.value ?? '');
     const def = items[this.selectedIdx];
     if (!def) return;
+    if (!this.dispatcher.isEnabled(def.id)) return; // 비활성: 열어 둔 채 아무것도 하지 않는다
     this.close();
     this.dispatcher.dispatch(def.id);
   }
