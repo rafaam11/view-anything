@@ -84,7 +84,16 @@ export default defineConfig(() => ({
     format: "es" as const,
   },
   // vendor/rhwp ships upstream tests we do not run.
-  test: { exclude: [...configDefaults.exclude, "vendor/**"] },
+  // Tests that import the vendored studio sources resolve its `@/` alias.
+  test: {
+    exclude: [...configDefaults.exclude, "vendor/**"],
+    alias: [
+      {
+        find: /^@\//,
+        replacement: `${join(fileURLToPath(new URL(".", import.meta.url)), "vendor", "rhwp", "rhwp-studio", "src").replace(/\\/g, "/")}/`,
+      },
+    ],
+  },
   build: {
     target: "es2022",
     // dist/.vite/manifest.json feeds scripts/check-bundle.mjs.

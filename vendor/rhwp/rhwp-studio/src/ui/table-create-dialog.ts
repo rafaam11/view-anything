@@ -49,11 +49,14 @@ export class TableCreateDialog {
   private overlay!: HTMLDivElement;
   private popup!: HTMLDivElement;
   private label!: HTMLDivElement;
-  private cells: HTMLDivElement[] = [];
+  private cells: HTMLButtonElement[] = [];
   private built = false;
 
+  /** 강조·로빙 탭 위치 (포인터 호버 또는 키보드 포커스). -1이면 없음 */
   private hoverRow = -1;
   private hoverCol = -1;
+  /** show() 시점에 포커스가 있던 요소 — 취소·Esc로 닫을 때 돌려준다 */
+  private restoreFocus: HTMLElement | null = null;
 
   /** 그리드 선택 콜백 */
   onApply: ((rows: number, cols: number, options?: TableCreateOptions) => void) | null = null;
@@ -78,8 +81,10 @@ export class TableCreateDialog {
    */
   show(anchor?: HTMLElement): void {
     if (!this.built) this.build();
-    this.hoverRow = -1;
-    this.hoverCol = -1;
+    const active = document.activeElement;
+    this.restoreFocus = active instanceof HTMLElement && active !== document.body ? active : null;
+    this.hoverRow = 0;
+    this.hoverCol = 0;
     this.updateHighlight();
     document.body.appendChild(this.overlay);
     document.body.appendChild(this.popup);
@@ -103,18 +108,35 @@ export class TableCreateDialog {
       this.popup.style.top = '50%';
       this.popup.style.transform = 'translate(-50%,-50%)';
     }
+    this.cells[0].focus({ preventScroll: true });
   }
 
-  private hide(): void {
+  /** @param restore 닫은 뒤 show() 이전의 포커스 요소로 돌아간다(취소·Esc·바깥 클릭) */
+  private hide(restore = false): void {
     this.popup.remove();
     this.overlay.remove();
+    const target = this.restoreFocus;
+    this.restoreFocus = null;
+    if (restore && target && target.isConnected) target.focus();
+  }
+
+  private moveTo(row: number, col: number): void {
+    this.hoverRow = Math.min(GRID_ROWS - 1, Math.max(0, row));
+    this.hoverCol = Math.min(GRID_COLS - 1, Math.max(0, col));
+    this.updateHighlight();
+    this.cells[this.hoverRow * GRID_COLS + this.hoverCol].focus({ preventScroll: true });
+  }
+
+  private apply(row: number, col: number): void {
+    this.hide();
+    if (this.onApply) this.onApply(row + 1, col + 1);
   }
 
   private build(): void {
     // 투명 오버레이 (클릭 시 닫기)
     this.overlay = document.createElement('div');
     this.overlay.style.cssText = 'position:fixed;inset:0;z-index:9998;';
-    this.overlay.addEventListener('click', () => this.hide());
+    this.overlay.addEventListener('click', () => this.hide(true));
 
     // 팝업 컨테이너
     this.popup = document.createElement('div');
@@ -130,7 +152,7 @@ export class TableCreateDialog {
     cancelBtn.style.cssText =
       'width:100%;padding:3px 0;font-size:12px;border:1px solid var(--color-border);' +
       'background:var(--color-surface);color:var(--color-text);cursor:pointer;border-radius:2px;color-scheme:inherit;';
-    cancelBtn.addEventListener('click', () => this.hide());
+    cancelBtn.addEventListener('click', () => this.hide(true));
     cancelBtn.addEventListener('mouseenter', () => { cancelBtn.style.background = 'var(--ui-hover)'; });
     cancelBtn.addEventListener('mouseleave', () => { cancelBtn.style.background = 'var(--color-surface)'; });
     header.appendChild(cancelBtn);
@@ -148,17 +170,47 @@ export class TableCreateDialog {
     this.cells = [];
     for (let r = 0; r < GRID_ROWS; r++) {
       for (let c = 0; c < GRID_COLS; c++) {
-        const cell = document.createElement('div');
+        const cell = document.createElement('button');
+        cell.type = 'button';
+        cell.setAttribute('aria-label', `${r + 1}줄 ${c + 1}칸 표 만들기`);
+        cell.tabIndex = -1;
         cell.style.cssText =
-          `position:absolute;width:${CELL_SIZE}px;height:${CELL_SIZE}px;` +
+          `position:absolute;width:${CELL_SIZE}px;height:${CELL_SIZE}px;padding:0;margin:0;cursor:pointer;` +
           `left:${c * (CELL_SIZE + CELL_GAP)}px;top:${r * (CELL_SIZE + CELL_GAP)}px;` +
           'border:1px solid var(--color-border);box-sizing:border-box;background:var(--color-surface);';
         cell.dataset.row = String(r);
         cell.dataset.col = String(c);
+        cell.addEventListener('focus', () => {
+          cell.style.outline = '2px solid var(--color-primary)';
+          cell.style.outlineOffset = '1px';
+          if (r !== this.hoverRow || c !== this.hoverCol) {
+            this.hoverRow = r;
+            this.hoverCol = c;
+            this.updateHighlight();
+          }
+        });
+        cell.addEventListener('blur', () => { cell.style.outline = ''; });
         grid.appendChild(cell);
         this.cells.push(cell);
       }
     }
+
+    grid.addEventListener('keydown', (e: KeyboardEvent) => {
+      const r = this.hoverRow;
+      const c = this.hoverCol;
+      switch (e.key) {
+        case 'ArrowRight': this.moveTo(r, c + 1); break;
+        case 'ArrowLeft': this.moveTo(r, c - 1); break;
+        case 'ArrowDown': this.moveTo(r + 1, c); break;
+        case 'ArrowUp': this.moveTo(r - 1, c); break;
+        case 'Enter':
+        case ' ':
+          this.apply(r, c);
+          break;
+        default: return;
+      }
+      e.preventDefault();
+    });
 
     grid.addEventListener('mousemove', (e: MouseEvent) => {
       const rect = grid.getBoundingClientRect();
@@ -173,19 +225,14 @@ export class TableCreateDialog {
       }
     });
 
-    grid.addEventListener('mouseleave', () => {
-      this.hoverRow = -1;
-      this.hoverCol = -1;
-      this.updateHighlight();
-    });
+    // 호버가 벗어나도 강조와 로빙 탭 위치는 마지막 칸에 남는다(키보드 포커스 위치와 같다).
 
-    grid.addEventListener('click', () => {
-      if (this.hoverRow < 0 || this.hoverCol < 0) return;
-      const rows = this.hoverRow + 1;
-      const cols = this.hoverCol + 1;
-      this.hide();
-      if (this.onApply) {
-        this.onApply(rows, cols);
+    grid.addEventListener('click', (e: MouseEvent) => {
+      const hit = (e.target as HTMLElement).closest<HTMLElement>('button[data-row]');
+      if (hit) {
+        this.apply(parseInt(hit.dataset.row!, 10), parseInt(hit.dataset.col!, 10));
+      } else if (this.hoverRow >= 0 && this.hoverCol >= 0) {
+        this.apply(this.hoverRow, this.hoverCol);
       }
     });
 
@@ -193,6 +240,7 @@ export class TableCreateDialog {
 
     // 라벨: "3 × 4"
     this.label = document.createElement('div');
+    this.label.setAttribute('aria-live', 'polite');
     this.label.style.cssText =
       'text-align:center;margin-top:4px;font-size:11px;color:var(--color-text-muted);font-family:sans-serif;height:14px;';
     gridWrap.appendChild(this.label);
@@ -200,16 +248,21 @@ export class TableCreateDialog {
     this.popup.appendChild(gridWrap);
 
     // ── 하단: 표 만들기... 링크 ──
-    const footer = document.createElement('div');
+    const footer = document.createElement('button');
+    footer.type = 'button';
     footer.style.cssText =
-      'padding:5px 8px;border-top:1px solid var(--ui-border-light);cursor:pointer;font-size:12px;color:var(--color-text);';
+      'display:block;width:100%;box-sizing:border-box;text-align:left;font-family:inherit;border:0;border-radius:0;' +
+      'background:transparent;padding:5px 8px;border-top:1px solid var(--ui-border-light);cursor:pointer;' +
+      'font-size:12px;color:var(--color-text);';
     const icon = document.createElement('span');
     icon.style.marginRight = '4px';
     icon.textContent = '\u229E';
     footer.appendChild(icon);
     footer.appendChild(document.createTextNode(i18nText('dialog.tableCreate.build.text')));
     footer.addEventListener('mouseenter', () => { footer.style.background = 'var(--color-accent-bg)'; });
-    footer.addEventListener('mouseleave', () => { footer.style.background = ''; });
+    footer.addEventListener('mouseleave', () => { footer.style.background = 'transparent'; });
+    footer.addEventListener('focus', () => { footer.style.background = 'var(--color-accent-bg)'; });
+    footer.addEventListener('blur', () => { footer.style.background = 'transparent'; });
     footer.addEventListener('click', () => {
       this.hide();
       this.showInputDialog();
@@ -221,7 +274,7 @@ export class TableCreateDialog {
     this.popup.addEventListener('keydown', (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
-        this.hide();
+        this.hide(true);
       }
     });
 
@@ -240,6 +293,7 @@ export class TableCreateDialog {
         cell.style.background = 'var(--color-surface)';
         cell.style.borderColor = 'var(--color-border)';
       }
+      cell.tabIndex = r === this.hoverRow && c === this.hoverCol ? 0 : -1;
     }
     if (this.hoverRow >= 0) {
       this.label.textContent = `${this.hoverCol + 1} × ${this.hoverRow + 1}`;
