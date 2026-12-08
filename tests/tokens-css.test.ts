@@ -46,7 +46,10 @@ test("every custom property a stylesheet reads is defined somewhere", () => {
 });
 
 test("theme colours live only in the token file", () => {
-  for (const file of cssFiles("src").filter((f) => !f.endsWith("tokens.css"))) {
+  // studio-ext.css is bundled into the studio document, which has the studio's variables and not
+  // this app's tokens.css, so its tab colours are literal values there.
+  const exempt = (f: string) => f.endsWith("tokens.css") || f.endsWith("studio-ext.css");
+  for (const file of cssFiles("src").filter((f) => !exempt(f))) {
     const source = readFileSync(file, "utf8");
     expect(source, file).not.toMatch(/^\s*--(bg|fg|muted|border|accent|danger|backdrop)\s*:/m);
   }

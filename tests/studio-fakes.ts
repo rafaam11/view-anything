@@ -1,5 +1,6 @@
 // Stand-ins for what the vendored rhwp-studio hands installVa (src/office/hwp/studio-ext/contract.ts),
 // so studio-ext code can be tested without the studio or its wasm.
+import { readFileSync } from "node:fs";
 import { vi } from "vitest";
 import type {
   AutomationLike,
@@ -16,6 +17,14 @@ export const LINUX_UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (K
  */
 export const WINDOWS_UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0";
+
+/** The menu bar of the vendored studio's index.html, as the static markup before installVa. */
+export function studioMenuBarHtml(): string {
+  const html = readFileSync("vendor/rhwp/rhwp-studio/index.html", "utf8");
+  const match = /<nav id="menu-bar"[\s\S]*?<\/nav>/.exec(html);
+  if (!match) throw new Error("menu bar not found in the studio index.html");
+  return match[0];
+}
 
 const CONTEXT: EditorContextLike = {
   hasDocument: true,

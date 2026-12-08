@@ -73,6 +73,9 @@ export const HWP_DISCARD_EDIT = "버리고 편집";
 export const HWP_DRAFT_DISCARD = "저장하지 않은 편집 내용을 버릴까요? 버리면 복구할 수 없습니다.";
 /** The editor's caption command (studio-ext/keys.ts), Ctrl+N,C. */
 export const HWP_CAPTION = "캡션 넣기";
+/** Studio menu tabs added by studio-ext/menus.ts (the 표 tab keeps the studio's own title). */
+export const HWP_TAB_REVIEW = "검토";
+export const HWP_TAB_PICTURE = "그림";
 
 /** An error as a sentence: its message, without the "Error: " prefix String(e) adds. */
 export function errorMessage(e: unknown): string {

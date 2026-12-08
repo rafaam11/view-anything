@@ -6,6 +6,7 @@ import { VA_EXT_MARKER, type VaDeps } from "./contract";
 import { installHost } from "./host";
 import { installKeys, registerCaption } from "./keys";
 import { installLinkShim } from "./links";
+import { arrangeMenus } from "./menus";
 
 /** Called once by the studio's main.ts at startup (vendor patch 03). */
 export function installVa(deps: VaDeps): void {
@@ -13,5 +14,11 @@ export function installVa(deps: VaDeps): void {
   const host = installHost(deps);
   installLinkShim(window, (href) => host.handler()?.openExternal(href));
   registerCaption(deps.automation);
+  const menus = arrangeMenus(document);
+  const updateTabs = () => menus.update(deps.automation.getContext());
+  updateTabs();
+  for (const event of ["command-state-changed", "picture-object-selection-changed", "table-object-selection-changed", "cursor-cell-changed"]) {
+    deps.eventBus.on(event, updateTabs);
+  }
   installKeys(window, { automation: deps.automation, handler: () => host.handler() });
 }

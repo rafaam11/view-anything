@@ -1,0 +1,23 @@
+/* Styles of the app's extension inside the studio document only (the app's tokens.css is not there). */
+
+.menu-item.va-tab[hidden] {
+  display: none !important;
+}
+
+.menu-item.va-tab-table > .menu-title {
+  color: #1e7d32;
+  font-weight: 700;
+}
+
+.menu-item.va-tab-picture > .menu-title {
+  color: #b35400;
+  font-weight: 700;
+}
+
+:root[data-theme-effective="dark"] .menu-item.va-tab-table > .menu-title {
+  color: #6fcf73;
+}
+
+:root[data-theme-effective="dark"] .menu-item.va-tab-picture > .menu-title {
+  color: #ffa24d;
+}

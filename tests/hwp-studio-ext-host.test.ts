@@ -5,7 +5,7 @@ import { installHost, printSupported } from "../src/office/hwp/studio-ext/host";
 import { installVa } from "../src/office/hwp/studio-ext/index";
 import { installLinkShim } from "../src/office/hwp/studio-ext/links";
 import { HWP_CAPTION } from "../src/ui/strings";
-import { fakeDeps, LINUX_UA, WINDOWS_UA } from "./studio-fakes";
+import { fakeDeps, LINUX_UA, studioMenuBarHtml, WINDOWS_UA } from "./studio-fakes";
 
 type StudioGlobal = { rhwpStudio?: { host?: unknown } };
 
@@ -220,6 +220,7 @@ test("the link shim hands about:blank navigations to the host", () => {
 });
 
 test("installVa marks the document and sends links to the host handler", () => {
+  document.body.innerHTML = studioMenuBarHtml();
   window.open = vi.fn(() => null);
   installVa(fakeDeps());
   expect(document.documentElement.dataset.vaExt).toBe(VA_EXT_MARKER);
@@ -235,8 +236,14 @@ test("installVa marks the document and sends links to the host handler", () => {
 });
 
 test("installVa adds 캡션 넣기 and the HWP 2024 keys, which reach the host handler", () => {
+  document.body.innerHTML = studioMenuBarHtml();
   const deps = fakeDeps({ inTable: true });
   installVa(deps);
+  expect(document.querySelector<HTMLElement>('[data-menu="table"]')?.hidden).toBe(false);
+  deps.automation.getContext().inTable = false;
+  deps.eventBus.emit("cursor-cell-changed");
+  expect(document.querySelector<HTMLElement>('[data-menu="table"]')?.hidden).toBe(true);
+  deps.automation.getContext().inTable = true;
   expect(deps.automation.label("ext:va-caption")).toBe(HWP_CAPTION);
 
   const host = (window as StudioGlobal).rhwpStudio?.host as ReturnType<typeof installHost>;
