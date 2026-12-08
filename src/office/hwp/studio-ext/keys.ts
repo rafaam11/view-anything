@@ -33,6 +33,8 @@ const FILE_KEYS = new Map([
   ["Alt+KeyO", "ext:va-open"],
   ["Ctrl+KeyP", "ext:va-print"],
   ["Alt+KeyP", "ext:va-print"],
+  // The studio binds Ctrl+F1 to the basic toolbox alone; taking it keeps that binding from also firing.
+  ["Ctrl+F1", "ext:va-toolbox-cycle"],
 ]);
 /** Alt+V is 다른 이름으로 저장, unless T comes within this time (투명 선). */
 const ALT_V = "Alt+KeyV";

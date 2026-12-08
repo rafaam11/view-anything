@@ -36,7 +36,8 @@ test("no viewer builds a button without a type and a shared class", async () => 
   const files = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
     e.isDirectory() ? files(join(dir, e.name)) : /\.ts$/.test(e.name) ? [join(dir, e.name)] : []);
   // Helpers that set type and class themselves; anything else must go through them.
-  const OWN = /[\\/](ui[\\/]icons|titlebar|three[\\/]core[\\/](menubar|panel)|ui[\\/]recent-menu|update[\\/]badge|dev[\\/]gallery)\.ts$/;
+  // office/hwp/studio-ext/toolbox builds its button in the studio document, which has no base.css.
+  const OWN = /[\\/](ui[\\/]icons|titlebar|three[\\/]core[\\/](menubar|panel)|ui[\\/]recent-menu|update[\\/]badge|dev[\\/]gallery|office[\\/]hwp[\\/]studio-ext[\\/]toolbox)\.ts$/;
   const raw = files("src").filter((f) => !OWN.test(f)).flatMap((f) =>
     [...readFileSync(f, "utf8").matchAll(/createElement\(["']button["']\)|el\(["']button["']/g)].map(() => f));
   expect(raw).toEqual([]);

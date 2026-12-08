@@ -9,6 +9,7 @@ import { installLinkShim } from "./links";
 import { installMenuKeys } from "./menu-keys";
 import { disabledReason, installMenuState } from "./menu-state";
 import { arrangeMenus } from "./menus";
+import { installToolbox } from "./toolbox";
 
 /** Called once by the studio's main.ts at startup (vendor patch 03). */
 export function installVa(deps: VaDeps): void {
@@ -22,6 +23,7 @@ export function installVa(deps: VaDeps): void {
   for (const event of ["command-state-changed", "picture-object-selection-changed", "table-object-selection-changed", "cursor-cell-changed"]) {
     deps.eventBus.on(event, updateTabs);
   }
+  installToolbox(document, deps.automation);
   installKeys(window, { automation: deps.automation, handler: () => host.handler() });
   installMenuKeys(document, () => document.querySelector<HTMLElement>('textarea[aria-label="문서 편집 입력"]')?.focus());
   installMenuState(document, (id) => {

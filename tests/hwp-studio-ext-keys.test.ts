@@ -354,10 +354,29 @@ test.each([
   expect(ids()).toEqual([]);
 });
 
-test("Ctrl+F1 is left to the studio", () => {
+test("Ctrl+F1 cycles the toolboxes and never reaches the studio's own binding", () => {
   const e = press({ code: "F1", key: "F1", ctrlKey: true });
-  expect(e.defaultPrevented).toBe(false);
-  expect(passed).toEqual(["F1"]);
+  expect(e.defaultPrevented).toBe(true);
+  expect(passed).toEqual([]);
+  expect(ids()).toEqual(["ext:va-toolbox-cycle"]);
+});
+
+test("Ctrl+F1 works in a dialog or another field too", () => {
+  const field = document.createElement("input");
+  document.body.append(field);
+  expect(press({ code: "F1", key: "F1", ctrlKey: true }, field).defaultPrevented).toBe(true);
+  expect(ids()).toEqual(["ext:va-toolbox-cycle"]);
+  expect(passed).toEqual([]);
+});
+
+test("Ctrl+F1 pressed mid-composition waits for the composition to end", () => {
+  const e = press({ code: "F1", key: "Process", ctrlKey: true, keyCode: 229 });
+  expect(e.defaultPrevented).toBe(true);
+  expect(passed).toEqual([]);
+  expect(ids()).toEqual([]);
+  input.dispatchEvent(new Event("compositionend", { bubbles: true }));
+  vi.runAllTimers();
+  expect(ids()).toEqual(["ext:va-toolbox-cycle"]);
 });
 
 test("a 2024 key whose command cannot run is left alone", () => {

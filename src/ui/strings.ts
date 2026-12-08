@@ -73,6 +73,10 @@ export const HWP_DISCARD_EDIT = "버리고 편집";
 export const HWP_DRAFT_DISCARD = "저장하지 않은 편집 내용을 버릴까요? 버리면 복구할 수 없습니다.";
 /** The editor's caption command (studio-ext/keys.ts), Ctrl+N,C. */
 export const HWP_CAPTION = "캡션 넣기";
+/** Ctrl+F1 toolbox cycling (studio-ext/toolbox.ts): the name follows the next step. */
+export const HWP_TOOLBOX_HIDE_BASIC = "기본 도구 상자 접기";
+export const HWP_TOOLBOX_HIDE_FORMAT = "서식 도구 상자 접기";
+export const HWP_TOOLBOX_SHOW = "도구 상자 펴기";
 /** Studio menu tabs added by studio-ext/menus.ts (the 표 tab keeps the studio's own title). */
 export const HWP_TAB_REVIEW = "검토";
 export const HWP_TAB_PICTURE = "그림";

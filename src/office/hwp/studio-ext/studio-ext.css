@@ -12,6 +12,11 @@
   outline-offset: -2px;
 }
 
+/* toolbox.ts adds its own end button that cycles three steps; the studio's two-state one goes. */
+#toolbox-basic-toggle {
+  display: none !important;
+}
+
 .menu-item.va-tab[hidden] {
   display: none !important;
 }
