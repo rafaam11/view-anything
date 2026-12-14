@@ -1,8 +1,8 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-const state = vi.hoisted(() => ({ close: async () => true, copy:vi.fn(async () => {}), copyText:vi.fn(async () => {}), fullscreen:vi.fn(async () => {}), alert:vi.fn(async () => {}), save:vi.fn(async () => {}), notice:vi.fn(async () => {}), files:vi.fn(async () => ["a.png","b.jpg"]), read:vi.fn(async () => new ArrayBuffer(10)), discard:vi.fn(async () => false) }));
+const state = vi.hoisted(() => ({ close: async () => true, copy:vi.fn(async () => {}), copyText:vi.fn(async () => {}), fullscreen:vi.fn(async () => {}), alert:vi.fn(async () => {}), save:vi.fn(async () => {}), notice:vi.fn(async () => {}), files:vi.fn(async () => ["a.png","b.jpg"]), read:vi.fn(async () => new ArrayBuffer(10)), discard:vi.fn(async () => false), stat:vi.fn(async (_p:string) => ({ len:30*1024*1024, modified_ms:1 as number|null })) }));
 vi.mock("../src/platform", () => ({platform:{
-  siblingImages:state.files, fileSize:async () => 10, readFileRaw:state.read, assetUrl:(p:string) => p,
+  siblingImages:state.files, fileSize:async () => 10, fileStat:state.stat, readFileRaw:state.read, assetUrl:(p:string) => p,
   setWindowTitle:async (title:string) => {document.title=title;}, onCloseRequested:async (fn:()=>Promise<boolean>) => {state.close=fn;},
   copyImage:state.copy, copyText:state.copyText, setFullscreen:state.fullscreen, alert:state.alert, confirmDiscard:state.discard,
   saveDialog:async () => "copy.png", writeImageCopy:state.save, notice:state.notice,
@@ -13,6 +13,7 @@ const settle = async () => {for(let i=0;i<5;i++) await new Promise(r=>setTimeout
 const button = (label:string) => document.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!;
 beforeEach(async () => {
   localStorage.setItem("va.image.hint.v1","1");
+  state.stat.mockImplementation(async () => ({ len:30*1024*1024, modified_ms:1 }));
   vi.clearAllMocks(); state.files.mockResolvedValue(["a.png","b.jpg"]); state.read.mockResolvedValue(new ArrayBuffer(10)); vi.spyOn(window,"addEventListener");
   vi.stubGlobal("Image",class {naturalWidth=2000;naturalHeight=1000;src="";async decode(){}});
   vi.stubGlobal("ResizeObserver",class {observe(){} disconnect(){}});
@@ -392,4 +393,62 @@ test("arrows and Home/End move inside an open menu instead of changing the image
   expect(document.title).toBe("a.png");
   document.dispatchEvent(new MouseEvent("pointerdown",{bubbles:true}));
   key("ArrowRight");await settle();expect(document.title).toBe("b.jpg");
+});
+/** Small files, so the neighbours are preloaded; `bytes` gives each file its own content. */
+const preloadSetup = async (names:string[] = ["a.png","b.jpg","c.png"], bytes:Record<string,number[]> = {}) => {
+  state.stat.mockImplementation(async () => ({ len:10, modified_ms:1 }));
+  state.files.mockResolvedValue(names);
+  state.read.mockImplementation((async (p:string) => new Uint8Array(bytes[p] ?? [0,0,0,0,0,0,0,0,0,0]).buffer) as never);
+  window.dispatchEvent(new Event("focus"));await settle();
+};
+const reads = (name:string) => state.read.mock.calls.filter(c => (c as unknown[])[0] === name).length;
+test("the next and then the previous image are read ahead once the folder is known",async()=>{
+  expect(reads("b.jpg")).toBe(0);
+  state.read.mockClear();state.files.mockResolvedValue(["a.png","b.jpg","c.png"]);state.stat.mockImplementation(async () => ({ len:10, modified_ms:1 }));
+  window.dispatchEvent(new Event("focus"));await settle();
+  expect(reads("b.jpg")).toBe(1);expect(reads("c.png")).toBe(0);
+  button("다음 이미지").click();await settle();
+  expect(reads("b.jpg")).toBe(1);expect(reads("c.png")).toBe(1);expect(document.title).toBe("b.jpg");
+});
+test("a preloaded image hands over its own bytes and the focus check keeps it",async()=>{
+  await preloadSetup(["a.png","b.jpg","c.png"],{"b.jpg":[1,2,3]});
+  button("다음 이미지").click();await settle();
+  expect(document.querySelector(".image-info")!.textContent).toBe("2000×1000 · JPG · 3 B");
+  const src=document.querySelector<HTMLImageElement>(".image-area img")!.src;
+  window.dispatchEvent(new Event("focus"));await settle();
+  expect(document.querySelector<HTMLImageElement>(".image-area img")!.src).toBe(src);
+  expect(document.querySelector(".image-info")!.textContent).toBe("2000×1000 · JPG · 3 B");
+});
+test("a neighbour that changed on disk after it was read is read again when opened",async()=>{
+  await preloadSetup();
+  state.stat.mockImplementation(async (p:string) => ({ len:p==="b.jpg" ? 11 : 10, modified_ms:1 }));
+  const before=reads("b.jpg");button("다음 이미지").click();await settle();
+  expect(reads("b.jpg")).toBe(before+1);expect(document.title).toBe("b.jpg");
+});
+test("neighbours above 20 MiB are not read ahead and still open normally",async()=>{
+  state.stat.mockImplementation(async () => ({ len:21*1024*1024, modified_ms:1 }));
+  state.files.mockResolvedValue(["a.png","b.jpg","c.png"]);state.read.mockClear();
+  window.dispatchEvent(new Event("focus"));await settle();
+  expect(reads("b.jpg")).toBe(0);
+  button("다음 이미지").click();await settle();expect(reads("b.jpg")).toBe(1);expect(document.title).toBe("b.jpg");
+});
+test("a failed read-ahead is silent and opening the file reports its own error",async()=>{
+  state.stat.mockImplementation(async () => ({ len:10, modified_ms:1 }));state.files.mockResolvedValue(["a.png","b.jpg"]);
+  let busy=true;state.read.mockImplementation((async (p:string) => { if(p==="b.jpg"&&busy) throw new Error("busy"); return new ArrayBuffer(10); }) as never);
+  window.dispatchEvent(new Event("focus"));await settle();
+  expect(reads("b.jpg")).toBe(1);expect(state.alert).not.toHaveBeenCalled();expect(document.querySelector(".va-toast:not([hidden])")).toBeNull();
+  busy=false;button("다음 이미지").click();await settle();expect(document.title).toBe("b.jpg");expect(state.alert).not.toHaveBeenCalled();
+});
+test("neighbours that leave the window are released and everything is released on unload",async()=>{
+  const revoke=vi.spyOn(URL,"revokeObjectURL");
+  await preloadSetup(["a.png","b.jpg","c.png","d.png"]);
+  button("다음 이미지").click();await settle();button("다음 이미지").click();await settle();
+  // a (read ahead earlier) left the window once c became current.
+  const settled=revoke.mock.calls.length;expect(settled).toBeGreaterThan(0);
+  window.dispatchEvent(new Event("unload"));expect(revoke.mock.calls.length).toBeGreaterThan(settled);
+});
+test("reloading the shown file never takes a preloaded copy",async()=>{
+  await preloadSetup(["a.png","b.jpg"],{"a.png":[1,2]});
+  window.dispatchEvent(new Event("focus"));await settle();
+  expect(document.querySelector(".image-info")!.textContent).toContain("2 B");
 });

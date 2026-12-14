@@ -12,8 +12,13 @@ import { dragRect, fitRect, hitTest, toImagePoint, type CropDrag, type Handle, t
 import { ImageHistory, transformImage, type ImageState } from "./history";
 import { describeImage, imageFormat } from "./info";
 import { compareNames } from "./order";
+import { Preloader } from "./preload";
 
 const MAX_BYTES = 100 * 1024 * 1024, MAX_PIXELS = 50_000_000;
+/** Neighbours are read ahead only up to this size, so a folder of huge scans never fills memory. */
+const PRELOAD_BYTES = 20 * 1024 * 1024;
+/** A file read and decoded, ready to show. */
+interface Loaded { path: string; url: string; image: HTMLImageElement; bytes: Uint8Array<ArrayBuffer> }
 const HANDLES: Handle[] = ["nw", "n", "ne", "e", "se", "s", "sw", "w"];
 /** On-screen grab distance around crop edges, and the movement below which a press is only a click. */
 const GRAB_PX = 6, DRAG_PX = 3;
@@ -143,7 +148,7 @@ const viewer: Viewer = {
     };
     const confirmLeave = async () => !busy && (approved || !dirty || await platform.confirmDiscard(DISCARD_CLOSE, "닫기"));
     const discard = async () => approved || !dirty || await platform.confirmDiscard(DISCARD);
-    const load = async (target: string) => {
+    const readImage = async (target: string): Promise<Loaded> => {
       if (await platform.fileSize(target) > MAX_BYTES) throw new Error("이미지가 100 MiB를 초과합니다.");
       const bytes = await platform.readFileRaw(target);
       if (bytes.byteLength > MAX_BYTES) throw new Error("이미지가 100 MiB를 초과합니다.");
@@ -153,12 +158,30 @@ const viewer: Viewer = {
       const candidate = new Image(); candidate.src = nextUrl;
       try { await candidate.decode(); } catch (e) { URL.revokeObjectURL(nextUrl); throw e; }
       if (candidate.naturalWidth * candidate.naturalHeight > MAX_PIXELS) { URL.revokeObjectURL(nextUrl); throw new Error("이미지가 5천만 픽셀을 초과합니다."); }
+      return { path: target, url: nextUrl, image: candidate, bytes: new Uint8Array(bytes) };
+    };
+    const preloader = new Preloader<Loaded>({
+      read: async target => {
+        const stamp = await platform.fileStat(target);
+        if (stamp.len > PRELOAD_BYTES) throw new Error("too large to preload");
+        return { value: await readImage(target), stamp };
+      },
+      stat: target => platform.fileStat(target), release: loaded => URL.revokeObjectURL(loaded.url), key: pathKey,
+    });
+    /** Read the neighbours ahead (next first); only once the folder list is known and the shown image is settled. */
+    const preload = () => {
+      const i = files.findIndex(f => pathKey(f) === pathKey(path)), near = i < 0 || !listed ? [] : [files[i + 1], files[i - 1]];
+      preloader.want(near.filter(f => f && pathKey(f) !== pathKey(path) && available.some(a => pathKey(a) === pathKey(f))));
+    };
+    const load = async (target: string) => {
+      // Reloading the shown file must see the disk, never a copy read earlier.
+      const next = (pathKey(target) === pathKey(path) ? null : await preloader.take(target)) ?? await readImage(target), candidate = next.image, nextUrl = next.url;
       if (url) URL.revokeObjectURL(url);
-      path = target; url = nextUrl; original = candidate; known = new Uint8Array(bytes); image.src = url; dirty = false; edited = false; scale = 1; note("");
+      path = target; url = nextUrl; original = candidate; known = next.bytes; image.src = url; dirty = false; edited = false; scale = 1; note("");
       history = new ImageHistory(candidate.naturalWidth, candidate.naturalHeight); canvas.width = canvas.height = 0;
       fitted = true; setCropping(false); editing = false;
       canvas.hidden = true; image.hidden = false;
-      syncNavigation(); refresh(); applyScale();
+      syncNavigation(); refresh(); applyScale(); preload();
     };
     const navigate = async (target: string) => {
       if (busy || pathKey(target) === pathKey(path)) return; busy = true;
@@ -314,7 +337,7 @@ const viewer: Viewer = {
       refresh();
     };
     const refreshFolder = async () => {
-      available = (await platform.siblingImages(path)).sort((a, b) => compareNames(nameOf(a), nameOf(b))); listed = true; syncNavigation(); thumbRevision++; renderThumbs(); refresh();
+      available = (await platform.siblingImages(path)).sort((a, b) => compareNames(nameOf(a), nameOf(b))); listed = true; syncNavigation(); thumbRevision++; renderThumbs(); refresh(); preload();
     };
     const refreshSources = async (manual = false) => {
       if (busy) return; busy = true; refresh();
@@ -337,7 +360,7 @@ const viewer: Viewer = {
     await platform.onCloseRequested(confirmLeave);
     window.addEventListener("focus", () => { void refreshSources(); });
     window.addEventListener("beforeunload", e => { if (!approved && (dirty || busy)) e.preventDefault(); });
-    window.addEventListener("unload", () => { fullscreenWatch.disconnect(); resize.disconnect(); cancelAnimationFrame(resizeFrame); if (url) URL.revokeObjectURL(url); });
+    window.addEventListener("unload", () => { preloader.clear(); fullscreenWatch.disconnect(); resize.disconnect(); cancelAnimationFrame(resizeFrame); if (url) URL.revokeObjectURL(url); });
     try {
       await load(initial);
       await refreshFolder().catch(() => { note("폴더 목록을 읽을 수 없습니다. 현재 이미지는 열었습니다."); });
