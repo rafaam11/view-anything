@@ -122,3 +122,26 @@
   --hl-title: #d2a8ff;
   color-scheme: dark;
 }
+/*
+ * Controls floating over a picture (image viewer): a dark translucent film in both themes, because
+ * what lies under them is the picture, not the theme. Derived colours are repeated here: the ones
+ * in :root are already computed from the theme's --fg.
+ */
+.va-osd {
+  --osd-bg: rgb(0 0 0 / 0.72);
+  --bg-overlay: rgb(24 24 24 / 0.94);
+  --fg: #f5f5f5;
+  --muted: rgb(255 255 255 / 0.7);
+  --border: rgb(255 255 255 / 0.18);
+  --accent-text: #60cdff;
+  --fill-control: rgb(255 255 255 / 0.1);
+  --fill-control-hover: rgb(255 255 255 / 0.2);
+  --fill-control-active: rgb(255 255 255 / 0.07);
+  --fill-control-disabled: rgb(255 255 255 / 0.04);
+  --fill-subtle-hover: rgb(255 255 255 / 0.16);
+  --fill-subtle-active: rgb(255 255 255 / 0.1);
+  --fill-selected: rgb(96 205 255 / 0.25);
+  --focus-ring: 2px solid #f5f5f5;
+  color: var(--fg);
+  color-scheme: dark;
+}

@@ -44,7 +44,15 @@ const viewer: Viewer = {
     const rotate = iconButton("오른쪽으로 회전", "rotate"), rotateLeft = iconButton("왼쪽으로 회전", "rotate-left"), flip = iconButton("좌우 반전", "flip"), flipVertical = iconButton("상하 반전", "flip-vertical"), cropToggle = iconButton("자르기", "crop");
     const copy = iconButton("이미지 복사", "copy", "Ctrl+C"), toggle = iconButton("이미지 편집", "edit"), save = menuButton("PNG로 저장…", "Ctrl+S"), crop = textButton("자르기 적용", "primary");
     const undo = iconButton("실행 취소", "undo", "Ctrl+Z"), redo = iconButton("다시 실행", "redo", "Ctrl+Y");
-    const position = document.createElement("span"); position.className = "image-position"; position.setAttribute("aria-live", "polite");
+    const position = document.createElement("span"); position.className = "image-position";
+    // Drag to any image of the folder; the number follows while dragging and the image opens on release.
+    const seek = document.createElement("input"); seek.type = "range"; seek.className = "image-seek"; seek.min = "1"; seek.setAttribute("aria-label", "이미지 위치");
+    let seeking = false, opening = false;
+    const seekDone = () => { seeking = opening = false; refresh(); };
+    seek.oninput = () => { seeking = true; position.textContent = `${seek.value} / ${available.length}`; };
+    seek.onchange = () => { opening = true; void navigate(available[Number(seek.value) - 1] ?? path).catch(report).finally(seekDone); };
+    // Dropped back where it started: no change event follows, so the release itself ends the drag.
+    window.addEventListener("pointerup", () => { if (seeking) setTimeout(() => { if (seeking && !opening) seekDone(); }); });
     const zoomLabel = document.createElement("span"); zoomLabel.className = "image-zoom";
     const coords = document.createElement("div"); coords.className = "image-coords va-search"; coords.hidden = true;
     const inputs = ["X", "Y", "너비", "높이"].map(label => {
@@ -67,9 +75,13 @@ const viewer: Viewer = {
     const thumbs = document.createElement("nav"); thumbs.className = "image-thumbs"; thumbs.setAttribute("aria-label", "같은 폴더 이미지");
     thumbs.hidden = true; status.className = "va-status";
     const info = document.createElement("span"); info.className = "va-status image-info";
-    const meta = document.createElement("footer"); meta.className = "image-meta"; meta.append(status, title, info);
+    const meta = document.createElement("span"); meta.className = "image-meta"; meta.append(title, info);
     // Idle views show the image alone; one click on it slides the controls in over the bottom edge (docked while editing).
-    const controls = document.createElement("div"); controls.className = "image-controls"; controls.append(thumbs, coords, bar, meta);
+    const controls = document.createElement("div"); controls.className = "image-controls va-osd"; controls.append(thumbs, coords, status, bar);
+    const seekRow = document.createElement("div"); seekRow.className = "image-seek-row"; seekRow.append(seek, position);
+    const tools = document.createElement("div"); tools.className = "image-tools"; tools.append(zoomOut, zoomLabel, zoomIn, fit, copy, undo, redo, rotateLeft, rotate, flip, flipVertical, cropToggle, toggle, meta);
+    const center = document.createElement("div"); center.className = "image-center"; center.append(seekRow, tools);
+    prev.classList.add("image-nav"); next.classList.add("image-nav");
     let shown = false, lastNote = "";
     const setControls = (on: boolean) => {
       shown = on; root.classList.toggle("controls-shown", on);
@@ -78,7 +90,7 @@ const viewer: Viewer = {
     const note = (text: string) => { status.textContent = text; if (text && text !== lastNote) setControls(true); lastNote = text; };
     const actual = textButton("원본 크기 (100%)"); actual.onclick = () => setZoom(1);
     const copyPathItem = menuButton("파일 경로 복사", "Ctrl+Shift+C"); copyPathItem.onclick = () => { menus.close(); copyPath(); };
-    const menus = documentBar(bar, { files:[save, copyPathItem], controls:[prev, position, next, zoomOut, zoomLabel, zoomIn, fit, copy, undo, redo, rotateLeft, rotate, flip, flipVertical, cropToggle, toggle], view:[
+    const menus = documentBar(bar, { files:[save, copyPathItem], controls:[center, prev, next], view:[
       { label:"화면에 맞춤", shortcut:"Ctrl+0", run:() => fit.click() }, { label:"원본 크기 (100%)", run:() => actual.click() },
       { label:"썸네일", checked:() => !thumbs.hidden, run:() => { thumbs.hidden = !thumbs.hidden; renderThumbs(); applyScale(); } },
       { label:"전체 화면", shortcut:"F11", checked:isFullscreen, run:() => { void toggleFullscreen().catch(report); } },
@@ -118,13 +130,17 @@ const viewer: Viewer = {
     const refresh = () => {
       title.textContent = (dirty ? "● " : "") + nameOf(path); void platform.setWindowTitle(title.textContent).catch(() => {});
       const slot = available.findIndex(f => pathKey(f) === pathKey(path));
-      position.textContent = listed ? `${slot < 0 ? "–" : slot + 1} / ${available.length}` : "";
+      // A refresh that lands during a drag must not pull the slider from under the pointer.
+      if (!seeking) {
+        position.textContent = listed ? `${slot < 0 ? "–" : slot + 1} / ${available.length}` : "";
+        seek.max = String(Math.max(1, available.length)); seek.value = String(slot + 1); seek.disabled = available.length < 2; seek.setAttribute("aria-valuetext", position.textContent);
+      }
       const index = files.findIndex(f => pathKey(f) === pathKey(path)); prev.disabled = busy || index <= 0; next.disabled = busy || index < 0 || index + 1 >= files.length;
       undo.hidden = redo.hidden = rotate.hidden = rotateLeft.hidden = flip.hidden = flipVertical.hidden = cropToggle.hidden = save.hidden = !editing;
       for (const b of [copy, rotate, rotateLeft, flip, flipVertical, cropToggle, toggle]) b.disabled = busy;
       undo.disabled = busy || !history?.previous; redo.disabled = busy || !history?.next;
       save.disabled = busy || !dirty;
-      toggle.setAttribute("aria-pressed", String(editing)); root.classList.toggle("editing", editing);
+      toggle.setAttribute("aria-pressed", String(editing)); root.classList.toggle("editing", editing); controls.classList.toggle("va-osd", !editing);
       info.textContent = history ? describeImage({ width:history.state.width, height:history.state.height, path, bytes:known.byteLength, edited }) : "";
       for (const b of thumbs.querySelectorAll<HTMLButtonElement>("button")) {
         b.disabled = busy; b.setAttribute("aria-current", String(pathKey(b.dataset.path!) === pathKey(path)));
@@ -278,7 +294,7 @@ const viewer: Viewer = {
     }, true);
     window.addEventListener("keydown", e => {
       if (e.key === "F5") { e.preventDefault(); if (!document.querySelector("dialog[open]") && !e.repeat) void refreshSources(true); return; }
-      if (document.querySelector("dialog[open]") || (e.target as HTMLElement)?.closest?.("input,textarea,[contenteditable=true]")) return;
+      if (document.querySelector("dialog[open]") || (e.target as HTMLElement)?.closest?.("input:not([type=range]),textarea,[contenteditable=true]")) return;
       const plain = !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey;
       if (e.ctrlKey && e.key.toLowerCase() === "c") { e.preventDefault(); if (e.repeat) return; if (e.shiftKey) copyPath(); else copy.click(); }
       else if (e.ctrlKey && e.key.toLowerCase() === "z") { e.preventDefault(); if (e.shiftKey) redo.click(); else undo.click(); }

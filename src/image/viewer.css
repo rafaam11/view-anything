@@ -1,4 +1,5 @@
-.image-root { position:relative; display: flex; flex-direction: column; height: 100%; min-height: 0; }
+/* Clipped: the hidden controls wait below the bottom edge. */
+.image-root { position:relative; overflow:hidden; display: flex; flex-direction: column; height: 100%; min-height: 0; }
 .image-bar { flex:none; }
 .image-coords { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
 .image-coords input { width: 6rem; }
@@ -20,30 +21,61 @@
 .image-crop-box .n, .image-crop-box .s { left:50%; }
 .image-crop-box .ne, .image-crop-box .e, .image-crop-box .se { left:100%; }
 .image-area img { user-select:none; -webkit-user-drag:none; }
-.image-position { min-width:3.5em; font-size:12px; text-align:center; color:var(--muted); font-variant-numeric:tabular-nums; }
+.image-position { min-width:4.5em; font-size:12px; text-align:center; color:var(--muted); font-variant-numeric:tabular-nums; }
 .image-position:empty { display:none; }
 .image-zoom { min-width:3em; font-size:12px; text-align:center; color:var(--muted); }
 .image-area img, .image-area canvas { max-width: none; height: auto; }
-/* The controls float over the bottom edge, so showing or hiding them never moves or rescales the image. */
-.image-controls { position:absolute; left:0; right:0; bottom:0; z-index:20; background:var(--bg); border-top:1px solid var(--border); opacity:0; transform:translateY(8px); visibility:hidden; transition:opacity .18s ease, transform .18s ease, visibility 0s linear .18s; }
-.image-root:is(.controls-shown,.editing) .image-controls { opacity:1; transform:none; visibility:visible; transition:opacity .18s ease, transform .18s ease, visibility 0s; }
-/* Editing docks them under the image: a crop edge at the bottom must stay reachable. */
-.image-root.editing .image-controls { position:static; flex:none; }
-.image-root .image-controls .va-viewer-toolbar { position:static; border-bottom:0; }
+/* One dark translucent bar (.va-osd) floating over the image, so showing or hiding it never moves or rescales the image.
+   Its width is fixed: the previous/next buttons must not move under the pointer when the image facts change. */
+.image-controls { --image-bar-bottom:14px; position:absolute; left:50%; bottom:var(--image-bar-bottom); z-index:20; box-sizing:border-box; width:min(640px,calc(100% - 32px)); background:var(--osd-bg); border:1px solid var(--border); border-radius:32px; box-shadow:var(--shadow-popover); opacity:0; transform:translate(-50%,calc(100% + var(--image-bar-bottom))); visibility:hidden; transition:opacity .18s ease, transform .18s ease, visibility 0s linear .18s; }
+.image-root:is(.controls-shown,.editing) .image-controls { opacity:1; transform:translate(-50%,0); visibility:visible; transition:opacity .18s ease, transform .18s ease, visibility 0s; }
+/* Editing docks it under the image: a crop edge at the bottom must stay reachable. */
+.image-root.editing .image-controls { position:static; flex:none; width:auto; transform:none; transition:none; background:var(--bg); border-width:1px 0 0; border-radius:0; box-shadow:none; }
+.image-root .image-controls .va-viewer-toolbar { position:static; border-bottom:0; background:transparent; color:inherit; }
+.image-controls:has(.image-thumbs:not([hidden])) { --image-bar-bottom:40px; width:min(960px,calc(100% - 32px)); }
+/* Room for the file name, which only full screen shows here. */
+:root[data-fullscreen="true"] .image-controls { width:min(860px,calc(100% - 32px)); }
+/* Menus | position slider over the small tools | large previous/next. */
+.image-root:not(.editing) .image-bar { gap:14px; padding:8px 14px; }
+.image-root:not(.editing) .va3d-menubar .va3d-menu { bottom:calc(100% + 24px); }
+.image-bar .va-viewer-controls { display:contents; }
+.image-root:not(.editing) .image-controls > .va-status { padding:10px 24px 0; }
+.image-center { flex:1; min-width:0; display:grid; gap:4px; }
+.image-seek-row { display:flex; align-items:center; gap:10px; }
+.image-root.editing .image-seek-row { display:none; }
+.image-tools { display:flex; align-items:center; gap:4px; min-width:0; }
+.image-root.editing .image-tools { flex-wrap:wrap; }
+.image-root:not(.editing) .image-nav { width:42px; height:42px; border-radius:50%; background:var(--fill-control); }
+.image-root:not(.editing) .image-nav:hover:not(:disabled) { background:var(--fill-control-hover); }
+.image-root:not(.editing) .image-nav svg { width:24px; height:24px; }
+.image-seek { appearance:none; flex:1; min-width:0; height:16px; margin:0; background:transparent; }
+.image-seek::-webkit-slider-runnable-track { height:8px; border-radius:4px; background:color-mix(in srgb,var(--fg) 28%,transparent); }
+.image-seek::-webkit-slider-thumb { appearance:none; width:16px; height:16px; margin-top:-4px; border-radius:50%; background:var(--fg); }
+.image-seek:disabled { opacity:.4; }
+/* Below this width the bar would reach the update chip, so it sits above it; then the sliders and tools take a row of their own. */
+@media (max-width:800px) { .image-controls { --image-bar-bottom:40px; } }
+@media (max-width:600px) {
+  .image-root .image-controls .va-viewer-toolbar { flex-wrap:wrap; gap:6px; }
+  .image-root .image-center { order:1; flex-basis:100%; }
+  .image-root .image-nav:first-of-type { margin-left:auto; }
+  .image-root .image-tools { flex-wrap:wrap; }
+  .image-root .image-meta { margin-left:0; border-left:0; }
+  .image-root:not(.editing) .image-controls { border-radius:20px; }
+}
 .image-controls .va3d-menubar .va3d-menu { top:auto; bottom:calc(100% + 8px); max-height:calc(100vh - var(--va-titlebar-height,0px) - 96px); }
-.image-meta { display:flex; flex-wrap:wrap; align-items:center; gap:0 12px; }
-.image-meta .va-status { padding-block:3px; }
-.image-meta .image-info { margin-left:auto; white-space:nowrap; }
+.image-meta { display:flex; align-items:center; gap:8px; min-width:0; margin-left:6px; padding-left:10px; border-left:1px solid var(--border); }
+.image-meta .image-info { padding:0; white-space:nowrap; }
 /* The title bar shows the name, except in full screen where there is none. */
-.image-name { display:none; overflow:hidden; text-overflow:ellipsis; max-width:min(24rem,50%); white-space:nowrap; font-size:var(--font-size-small); font-weight:normal; color:var(--muted); }
+.image-name { display:none; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:var(--font-size-small); font-weight:normal; color:var(--muted); }
 :root[data-fullscreen="true"] .image-name { display:block; }
-/* Leave the update chip (fixed bottom right) its own corner of the status row. */
-:root:has(.va-update) .image-meta { padding-right:150px; }
+/* Docked, the bar shares the bottom edge with the update chip (fixed bottom right): leave it its corner. */
+:root:has(.va-update) .image-root.editing .image-bar { padding-right:150px; }
+@media (max-width:600px) { :root:has(.va-update) .image-root.editing .image-bar { padding-right:12px; padding-bottom:38px; } }
 :root:has(.image-root:not(.controls-shown):not(.editing)) .va-update[data-state="idle"] { display:none; }
 /* Toasts would cover the controls at the bottom. */
 :root:has(.image-root) .va-toast { top:calc(var(--va-titlebar-height,0px) + 16px); bottom:auto; }
 @media (prefers-reduced-motion: reduce) { .image-controls, .image-root:is(.controls-shown,.editing) .image-controls { transition:none; } }
-.image-thumbs { display: flex; overflow-x: auto; gap: .35rem; padding: .5rem; }
+.image-thumbs { display: flex; overflow-x: auto; gap: .35rem; margin:12px 24px 0; padding:2px; }
 .image-thumbs button { flex: 0 0 70px; height: 60px; padding: 2px; }
 .image-thumbs button[aria-current=true] { outline:2px solid var(--accent-text); outline-offset:-2px; }
 .image-thumbs img { width: 100%; height: 100%; object-fit: contain; }

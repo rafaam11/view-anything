@@ -260,8 +260,8 @@ const click = (target:Element = document.querySelector(".image-area")!) => targe
 test("the controls start hidden and sit in one block under the image",()=>{
   const root=controls();
   expect(shown()).toBe(false);expect(root.classList.contains("editing")).toBe(false);
-  expect([...root.children].map(c=>c.className)).toEqual(["image-area","image-controls"]);
-  expect([...root.querySelector(".image-controls")!.children].map(c=>c.className.split(" ")[0])).toEqual(["image-thumbs","image-coords","image-bar","image-meta"]);
+  expect([...root.children].map(c=>c.className)).toEqual(["image-area","image-controls va-osd"]);
+  expect([...root.querySelector(".image-controls")!.children].map(c=>c.className.split(" ")[0])).toEqual(["image-thumbs","image-coords","va-status","image-bar"]);
   expect(document.querySelector(".image-footer")).toBeNull();
 });
 test("every click on the image toggles the controls, so a double click ends where it began",()=>{
@@ -295,6 +295,8 @@ test("a click that only closes an open menu leaves the controls alone",()=>{
 test("editing docks the controls and turns the click toggle off",async()=>{
   button("이미지 편집").click();await settle();
   expect(controls().classList.contains("editing")).toBe(true);
+  // The dark translucent look is only for floating over the picture.
+  expect(document.querySelector(".image-controls")!.classList.contains("va-osd")).toBe(false);
   click();expect(shown()).toBe(false);
   button("이미지 편집").click();await settle();
   expect(controls().classList.contains("editing")).toBe(false);click();expect(shown()).toBe(true);
@@ -380,6 +382,31 @@ test("a source missing from the list shows a dash, an unreadable list shows noth
   expect(position()).toBe("– / 2");
   state.files.mockRejectedValueOnce(Error("denied"));document.body.replaceChildren();await viewer.mount(document.body,"a.png");
   expect(position()).toBe("");
+});
+const seek = () => document.querySelector<HTMLInputElement>(".image-seek")!;
+test("the slider shows the position, previews the number while dragging and opens on release",async()=>{
+  state.files.mockResolvedValue(["a.png","b.jpg","c.png"]);window.dispatchEvent(new Event("focus"));await settle();
+  expect([seek().min,seek().max,seek().value,seek().disabled]).toEqual(["1","3","1",false]);
+  seek().value="3";seek().dispatchEvent(new Event("input"));
+  expect(position()).toBe("3 / 3");expect(document.title).toBe("a.png");
+  window.dispatchEvent(new Event("focus"));await settle();expect(seek().value).toBe("3");
+  seek().dispatchEvent(new Event("change"));await settle();
+  expect(document.title).toBe("c.png");expect(position()).toBe("3 / 3");
+  button("이전 이미지").click();await settle();expect(seek().value).toBe("2");expect(position()).toBe("2 / 3");
+});
+test("a slider dropped back where it started, or a refused change, returns to the shown image",async()=>{
+  state.files.mockResolvedValue(["a.png","b.jpg","c.png"]);window.dispatchEvent(new Event("focus"));await settle();
+  seek().value="2";seek().dispatchEvent(new Event("input"));seek().value="1";seek().dispatchEvent(new Event("input"));
+  window.dispatchEvent(new Event("pointerup"));await settle();
+  button("다음 이미지").click();await settle();expect(position()).toBe("2 / 3");expect(seek().value).toBe("2");
+  button("이미지 편집").click();await settle();button("오른쪽으로 회전").click();
+  seek().value="3";seek().dispatchEvent(new Event("input"));seek().dispatchEvent(new Event("change"));await settle();
+  expect(state.discard).toHaveBeenCalled();expect(seek().value).toBe("2");expect(position()).toBe("2 / 3");
+});
+test("a folder with one image has nothing to slide to, and shortcuts work from the slider",async()=>{
+  seek().dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowRight",bubbles:true,cancelable:true}));await settle();expect(document.title).toBe("b.jpg");
+  state.files.mockResolvedValue(["b.jpg"]);window.dispatchEvent(new Event("focus"));await settle();
+  expect(seek().disabled).toBe(true);expect(position()).toBe("1 / 1");
 });
 test("Home and End open the first and last image",async()=>{
   state.files.mockResolvedValue(["a.png","b.jpg","c.png"]);window.dispatchEvent(new Event("focus"));await settle();
