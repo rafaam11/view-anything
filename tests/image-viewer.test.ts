@@ -363,3 +363,33 @@ test("the click hint shows once per PC and a storage failure shows nothing",asyn
     expect(document.querySelector(".va-toast:not([hidden])")).toBeNull();
   } finally { vi.useRealTimers(); }
 });
+const position = () => document.querySelector(".image-position")!.textContent;
+const key = (k:string,init:KeyboardEventInit = {}) => { const e=new KeyboardEvent("keydown",{key:k,cancelable:true,bubbles:true,...init}); window.dispatchEvent(e); return e; };
+test("the position between the arrows follows the explorer order of the folder",async()=>{
+  expect(position()).toBe("1 / 2");
+  state.files.mockResolvedValue(["img10.png","img2.png","a.png","img1.png"]);
+  window.dispatchEvent(new Event("focus"));await settle();
+  expect(position()).toBe("1 / 4");
+  button("다음 이미지").click();await settle();expect(document.title).toBe("img1.png");expect(position()).toBe("2 / 4");
+  button("다음 이미지").click();await settle();expect(document.title).toBe("img2.png");
+  button("다음 이미지").click();await settle();expect(document.title).toBe("img10.png");expect(position()).toBe("4 / 4");
+});
+test("a source missing from the list shows a dash, an unreadable list shows nothing",async()=>{
+  state.files.mockResolvedValue(["00.png","c.jpg"]);window.dispatchEvent(new Event("focus"));await settle();
+  expect(position()).toBe("– / 2");
+  state.files.mockRejectedValueOnce(Error("denied"));document.body.replaceChildren();await viewer.mount(document.body,"a.png");
+  expect(position()).toBe("");
+});
+test("Home and End open the first and last image",async()=>{
+  state.files.mockResolvedValue(["a.png","b.jpg","c.png"]);window.dispatchEvent(new Event("focus"));await settle();
+  expect(key("End").defaultPrevented).toBe(true);await settle();expect(document.title).toBe("c.png");
+  key("Home");await settle();expect(document.title).toBe("a.png");
+  key("End",{ctrlKey:true});await settle();expect(document.title).toBe("a.png");
+});
+test("arrows and Home/End move inside an open menu instead of changing the image",async()=>{
+  window.dispatchEvent(new KeyboardEvent("keydown",{key:"f",code:"KeyF",altKey:true,cancelable:true}));
+  for(const k of ["ArrowRight","ArrowLeft","End","Home"])key(k);await settle();
+  expect(document.title).toBe("a.png");
+  document.dispatchEvent(new MouseEvent("pointerdown",{bubbles:true}));
+  key("ArrowRight");await settle();expect(document.title).toBe("b.jpg");
+});

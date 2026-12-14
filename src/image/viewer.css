@@ -20,6 +20,8 @@
 .image-crop-box .n, .image-crop-box .s { left:50%; }
 .image-crop-box .ne, .image-crop-box .e, .image-crop-box .se { left:100%; }
 .image-area img { user-select:none; -webkit-user-drag:none; }
+.image-position { min-width:3.5em; font-size:12px; text-align:center; color:var(--muted); font-variant-numeric:tabular-nums; }
+.image-position:empty { display:none; }
 .image-zoom { min-width:3em; font-size:12px; text-align:center; color:var(--muted); }
 .image-area img, .image-area canvas { max-width: none; height: auto; }
 /* The controls float over the bottom edge, so showing or hiding them never moves or rescales the image. */

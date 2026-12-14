@@ -11,6 +11,7 @@ import { isFullscreen, toggleFullscreen } from "../fullscreen";
 import { dragRect, fitRect, hitTest, toImagePoint, type CropDrag, type Handle, type Point, type Rect } from "./crop";
 import { ImageHistory, transformImage, type ImageState } from "./history";
 import { describeImage, imageFormat } from "./info";
+import { compareNames } from "./order";
 
 const MAX_BYTES = 100 * 1024 * 1024, MAX_PIXELS = 50_000_000;
 const HANDLES: Handle[] = ["nw", "n", "ne", "e", "se", "s", "sw", "w"];
@@ -26,7 +27,7 @@ const pathKey = (p: string) => { const normalized = p.replace(/\\/g, "/"); retur
 
 const viewer: Viewer = {
   async mount(el, initial) {
-    let path = initial, files: string[] = [], available: string[] = [], url = "", dirty = false, edited = false, approved = false, busy = true, scale = 1, editing = false, fitted = true;
+    let path = initial, files: string[] = [], available: string[] = [], listed = false, url = "", dirty = false, edited = false, approved = false, busy = true, scale = 1, editing = false, fitted = true;
     let original: HTMLImageElement | null = null, known = new Uint8Array();
     let history: ImageHistory | null = null;
     const root = document.createElement("div"); root.className = "image-root va-viewer";
@@ -38,6 +39,7 @@ const viewer: Viewer = {
     const rotate = iconButton("오른쪽으로 회전", "rotate"), rotateLeft = iconButton("왼쪽으로 회전", "rotate-left"), flip = iconButton("좌우 반전", "flip"), flipVertical = iconButton("상하 반전", "flip-vertical"), cropToggle = iconButton("자르기", "crop");
     const copy = iconButton("이미지 복사", "copy", "Ctrl+C"), toggle = iconButton("이미지 편집", "edit"), save = menuButton("PNG로 저장…", "Ctrl+S"), crop = textButton("자르기 적용", "primary");
     const undo = iconButton("실행 취소", "undo", "Ctrl+Z"), redo = iconButton("다시 실행", "redo", "Ctrl+Y");
+    const position = document.createElement("span"); position.className = "image-position"; position.setAttribute("aria-live", "polite");
     const zoomLabel = document.createElement("span"); zoomLabel.className = "image-zoom";
     const coords = document.createElement("div"); coords.className = "image-coords va-search"; coords.hidden = true;
     const inputs = ["X", "Y", "너비", "높이"].map(label => {
@@ -71,7 +73,7 @@ const viewer: Viewer = {
     const note = (text: string) => { status.textContent = text; if (text && text !== lastNote) setControls(true); lastNote = text; };
     const actual = textButton("원본 크기 (100%)"); actual.onclick = () => setZoom(1);
     const copyPathItem = menuButton("파일 경로 복사", "Ctrl+Shift+C"); copyPathItem.onclick = () => { menus.close(); copyPath(); };
-    const menus = documentBar(bar, { files:[save, copyPathItem], controls:[prev, next, zoomOut, zoomLabel, zoomIn, fit, copy, undo, redo, rotateLeft, rotate, flip, flipVertical, cropToggle, toggle], view:[
+    const menus = documentBar(bar, { files:[save, copyPathItem], controls:[prev, position, next, zoomOut, zoomLabel, zoomIn, fit, copy, undo, redo, rotateLeft, rotate, flip, flipVertical, cropToggle, toggle], view:[
       { label:"화면에 맞춤", shortcut:"Ctrl+0", run:() => fit.click() }, { label:"원본 크기 (100%)", run:() => actual.click() },
       { label:"썸네일", checked:() => !thumbs.hidden, run:() => { thumbs.hidden = !thumbs.hidden; renderThumbs(); applyScale(); } },
       { label:"전체 화면", shortcut:"F11", checked:isFullscreen, run:() => { void toggleFullscreen().catch(report); } },
@@ -110,6 +112,8 @@ const viewer: Viewer = {
     };
     const refresh = () => {
       title.textContent = (dirty ? "● " : "") + nameOf(path); void platform.setWindowTitle(title.textContent).catch(() => {});
+      const slot = available.findIndex(f => pathKey(f) === pathKey(path));
+      position.textContent = listed ? `${slot < 0 ? "–" : slot + 1} / ${available.length}` : "";
       const index = files.findIndex(f => pathKey(f) === pathKey(path)); prev.disabled = busy || index <= 0; next.disabled = busy || index < 0 || index + 1 >= files.length;
       undo.hidden = redo.hidden = rotate.hidden = rotateLeft.hidden = flip.hidden = flipVertical.hidden = cropToggle.hidden = save.hidden = !editing;
       for (const b of [copy, rotate, rotateLeft, flip, flipVertical, cropToggle, toggle]) b.disabled = busy;
@@ -252,12 +256,17 @@ const viewer: Viewer = {
     window.addEventListener("keydown", e => {
       if (e.key === "F5") { e.preventDefault(); if (!document.querySelector("dialog[open]") && !e.repeat) void refreshSources(true); return; }
       if (document.querySelector("dialog[open]") || (e.target as HTMLElement)?.closest?.("input,textarea,[contenteditable=true]")) return;
+      const plain = !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey;
       if (e.ctrlKey && e.key.toLowerCase() === "c") { e.preventDefault(); if (e.repeat) return; if (e.shiftKey) copyPath(); else copy.click(); }
       else if (e.ctrlKey && e.key.toLowerCase() === "z") { e.preventDefault(); if (e.shiftKey) redo.click(); else undo.click(); }
       else if (e.ctrlKey && e.key.toLowerCase() === "y") { e.preventDefault(); redo.click(); }
       else if (e.ctrlKey && e.key === "0") { e.preventDefault(); fit.click(); }
       else if (e.key === "+" || e.key === "=") { e.preventDefault(); zoomIn.click(); }
       else if (e.key === "-") { e.preventDefault(); zoomOut.click(); }
+      // An open menu owns the arrows and Home/End for its own items.
+      else if (menus.isOpen && /^(?:Arrow(?:Left|Right)|Home|End)$/.test(e.key)) return;
+      else if (e.key === "Home" && plain) { e.preventDefault(); go(0); }
+      else if (e.key === "End" && plain) { e.preventDefault(); go(files.length - 1); }
       else if (e.key === "ArrowLeft") { e.preventDefault(); prev.click(); }
       else if (e.key === "ArrowRight") { e.preventDefault(); next.click(); }
       else if (e.ctrlKey && e.key.toLowerCase() === "s") { e.preventDefault(); save.click(); }
@@ -270,7 +279,8 @@ const viewer: Viewer = {
     const resize = new ResizeObserver(() => {
       cancelAnimationFrame(resizeFrame); resizeFrame = requestAnimationFrame(() => { resizeFrame = 0; applyScale(); });
     }); resize.observe(area);
-    const move = (n: number) => { const i = files.findIndex(f => pathKey(f) === pathKey(path)); const target = files[i + n]; if (i >= 0 && target) void navigate(target).catch(report); };
+    const go = (i: number) => { const target = files[i]; if (target) void navigate(target).catch(report); };
+    const move = (n: number) => { const i = files.findIndex(f => pathKey(f) === pathKey(path)); if (i >= 0) go(i + n); };
     prev.onclick = () => move(-1); next.onclick = () => move(1);
     save.onclick = () => { void (async () => {
       if (!dirty || busy) return; busy = true; refresh();
@@ -287,8 +297,7 @@ const viewer: Viewer = {
       files = available.slice();
       // Keep a virtual position for a deleted source so either neighbor is still reachable.
       if (!files.some(f => pathKey(f) === pathKey(path))) {
-        const key = pathKey(path).toLowerCase();
-        const i = files.findIndex(f => pathKey(f).toLowerCase() > key);
+        const i = files.findIndex(f => compareNames(nameOf(f), nameOf(path)) > 0);
         files.splice(i < 0 ? files.length : i, 0, path);
       }
     };
@@ -305,7 +314,7 @@ const viewer: Viewer = {
       refresh();
     };
     const refreshFolder = async () => {
-      available = await platform.siblingImages(path); syncNavigation(); thumbRevision++; renderThumbs(); refresh();
+      available = (await platform.siblingImages(path)).sort((a, b) => compareNames(nameOf(a), nameOf(b))); listed = true; syncNavigation(); thumbRevision++; renderThumbs(); refresh();
     };
     const refreshSources = async (manual = false) => {
       if (busy) return; busy = true; refresh();

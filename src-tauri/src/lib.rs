@@ -269,7 +269,6 @@ async fn sibling_images(path: String) -> Result<Vec<String>, String> {
                 files.push(p.to_string_lossy().into_owned());
             }
         }
-        files.sort_by_key(|s| s.to_lowercase());
         Ok(files)
     }).await.map_err(|e| e.to_string())?
 }
