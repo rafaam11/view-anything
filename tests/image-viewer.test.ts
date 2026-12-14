@@ -12,6 +12,7 @@ import viewer from "../src/image/viewer";
 const settle = async () => {for(let i=0;i<5;i++) await new Promise(r=>setTimeout(r,0));};
 const button = (label:string) => document.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!;
 beforeEach(async () => {
+  localStorage.setItem("va.image.hint.v1","1");
   vi.clearAllMocks(); state.files.mockResolvedValue(["a.png","b.jpg"]); state.read.mockResolvedValue(new ArrayBuffer(10)); vi.spyOn(window,"addEventListener");
   vi.stubGlobal("Image",class {naturalWidth=2000;naturalHeight=1000;src="";async decode(){}});
   vi.stubGlobal("ResizeObserver",class {observe(){} disconnect(){}});
@@ -251,4 +252,114 @@ test("a denied directory does not prevent the initial image from opening",async(
   expect(document.querySelector<HTMLImageElement>(".image-area img")!.hidden).toBe(false);
   expect(document.querySelector("[role=status]")!.textContent).toContain("현재 이미지");
   expect(button("이미지 복사").disabled).toBe(false);
+});
+const controls = () => document.querySelector<HTMLElement>(".image-root")!;
+const shown = () => controls().classList.contains("controls-shown");
+const click = (target:Element = document.querySelector(".image-area")!) => target.dispatchEvent(new MouseEvent("click",{bubbles:true,cancelable:true}));
+test("the controls start hidden and sit in one block under the image",()=>{
+  const root=controls();
+  expect(shown()).toBe(false);expect(root.classList.contains("editing")).toBe(false);
+  expect([...root.children].map(c=>c.className)).toEqual(["image-area","image-controls"]);
+  expect([...root.querySelector(".image-controls")!.children].map(c=>c.className.split(" ")[0])).toEqual(["image-thumbs","image-coords","image-bar","image-meta"]);
+  expect(document.querySelector(".image-footer")).toBeNull();
+});
+test("every click on the image toggles the controls, so a double click ends where it began",()=>{
+  click();expect(shown()).toBe(true);click();expect(shown()).toBe(false);
+  click();click();expect(shown()).toBe(false);
+  click();click();click();expect(shown()).toBe(true);
+});
+test("a double click still zooms while the controls end up unchanged",()=>{
+  const zoom=document.querySelector(".image-zoom")!, before=zoom.textContent;
+  click();click();pointer("dblclick",100,100);
+  expect(shown()).toBe(false);expect(zoom.textContent).not.toBe(before);
+});
+test("a drag of 3 px or more pans without toggling, a smaller press still counts as a click",()=>{
+  const area=document.querySelector<HTMLElement>(".image-area")!;area.setPointerCapture=()=>{};
+  pointer("pointerdown",100,100);pointer("pointermove",110,100);pointer("pointerup",110,100);click(area);
+  expect(shown()).toBe(false);
+  pointer("pointerdown",100,100);pointer("pointermove",101,100);pointer("pointerup",101,100);click(area);
+  expect(shown()).toBe(true);
+  pointer("pointerdown",100,100);pointer("pointerup",100,100);click(area);
+  expect(shown()).toBe(false);
+});
+test("a click that only closes an open menu leaves the controls alone",()=>{
+  const area=document.querySelector<HTMLElement>(".image-area")!;area.setPointerCapture=()=>{};
+  click();
+  [...document.querySelectorAll<HTMLButtonElement>(".va3d-menu-title")][0].click();
+  pointer("pointerdown",100,100);document.dispatchEvent(new MouseEvent("pointerdown",{bubbles:true}));pointer("pointerup",100,100);click(area);
+  expect(shown()).toBe(true);
+  pointer("pointerdown",100,100);pointer("pointerup",100,100);click(area);
+  expect(shown()).toBe(false);
+});
+test("editing docks the controls and turns the click toggle off",async()=>{
+  button("이미지 편집").click();await settle();
+  expect(controls().classList.contains("editing")).toBe(true);
+  click();expect(shown()).toBe(false);
+  button("이미지 편집").click();await settle();
+  expect(controls().classList.contains("editing")).toBe(false);click();expect(shown()).toBe(true);
+});
+test("moving between images keeps the controls as they were",async()=>{
+  click();button("다음 이미지").click();await settle();expect(shown()).toBe(true);
+  click();button("이전 이미지").click();await settle();expect(shown()).toBe(false);
+});
+test("entering full screen hides the controls, same-value rewrites do not, and the name shows",async()=>{
+  click();expect(shown()).toBe(true);
+  document.documentElement.dataset.fullscreen="true";await settle();
+  expect(shown()).toBe(false);
+  click();document.documentElement.dataset.fullscreen="true";await settle();
+  expect(shown()).toBe(true);
+  expect(document.querySelector(".image-name")!.textContent).toBe("a.png");
+});
+test("a new note shows the controls once; the same text does not bring them back",async()=>{
+  state.files.mockRejectedValue(Error("folder denied"));
+  window.dispatchEvent(new Event("focus"));await settle();
+  expect(shown()).toBe(true);expect(document.querySelector("[role=status]")!.textContent).toContain("이전 목록");
+  click();window.dispatchEvent(new Event("focus"));await settle();
+  expect(shown()).toBe(false);
+  state.files.mockResolvedValue(["a.png","b.jpg"]);window.dispatchEvent(new Event("focus"));await settle();
+  state.files.mockRejectedValue(Error("folder denied"));window.dispatchEvent(new Event("focus"));await settle();
+  expect(shown()).toBe(true);
+});
+test("F5 reports success as a toast, not in the status line",async()=>{
+  window.dispatchEvent(new KeyboardEvent("keydown",{key:"F5",cancelable:true}));await settle();
+  expect(document.querySelector(".va-toast:not([hidden])")?.textContent).toBe("이미지 목록을 갱신했습니다");
+  expect(document.querySelector("[role=status]")!.textContent).toBe("");
+});
+test("Tab brings hidden controls in and focuses the first button",()=>{
+  const tab=new KeyboardEvent("keydown",{key:"Tab",cancelable:true,bubbles:true});window.dispatchEvent(tab);
+  expect(shown()).toBe(true);expect(tab.defaultPrevented).toBe(true);
+  expect(document.activeElement).toBe(document.querySelector(".va3d-menu-title"));
+  const again=new KeyboardEvent("keydown",{key:"Tab",cancelable:true});window.dispatchEvent(again);
+  expect(again.defaultPrevented).toBe(false);
+});
+test("Alt+F and Alt+V show the controls and open the menu",()=>{
+  window.dispatchEvent(new KeyboardEvent("keydown",{key:"f",code:"KeyF",altKey:true,cancelable:true}));
+  expect(shown()).toBe(true);expect(document.querySelector<HTMLElement>(".va3d-menu")!.hidden).toBe(false);
+  document.dispatchEvent(new MouseEvent("pointerdown",{bubbles:true}));click();
+  expect(shown()).toBe(false);
+  window.dispatchEvent(new KeyboardEvent("keydown",{key:"v",code:"KeyV",altKey:true,cancelable:true}));
+  expect(shown()).toBe(true);
+});
+test("Esc hides the controls after leaving full screen and crop, and blurs them",async()=>{
+  click();const title=document.querySelector<HTMLElement>(".va3d-menu-title")!;title.focus();
+  window.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",cancelable:true}));
+  expect(shown()).toBe(false);expect(document.activeElement).not.toBe(title);
+  document.documentElement.dataset.fullscreen="true";click();
+  window.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",cancelable:true}));await settle();
+  expect(state.fullscreen).toHaveBeenCalledWith(false);expect(shown()).toBe(true);
+});
+test("the click hint shows once per PC and a storage failure shows nothing",async()=>{
+  localStorage.removeItem("va.image.hint.v1");vi.useFakeTimers();
+  try {
+    document.body.replaceChildren();await viewer.mount(document.body,"a.png");
+    expect(document.querySelector(".va-toast:not([hidden])")?.textContent).toBe("화면을 클릭하면 도구가 나타납니다");
+    expect(localStorage.getItem("va.image.hint.v1")).toBe("1");
+    vi.advanceTimersByTime(10000);
+    document.body.replaceChildren();await viewer.mount(document.body,"a.png");
+    expect(document.querySelector(".va-toast:not([hidden])")).toBeNull();
+    localStorage.removeItem("va.image.hint.v1");
+    vi.stubGlobal("localStorage",{getItem(){throw new Error("denied");},setItem(){throw new Error("denied");}});
+    document.body.replaceChildren();await viewer.mount(document.body,"a.png");
+    expect(document.querySelector(".va-toast:not([hidden])")).toBeNull();
+  } finally { vi.useRealTimers(); }
 });

@@ -19,6 +19,8 @@ const GRAB_PX = 6, DRAG_PX = 3;
 /** Sharp pixels from this zoom up; photos look broken if nearest-neighbour starts at 200-300%. */
 const PIXEL_SCALE = 4;
 const CROP_CURSOR: Record<CropDrag, string> = { new:"crosshair", move:"move", n:"ns-resize", s:"ns-resize", e:"ew-resize", w:"ew-resize", ne:"nesw-resize", sw:"nesw-resize", nw:"nwse-resize", se:"nwse-resize" };
+/** Set once the click hint has been shown on this PC. */
+const HINT_KEY = "va.image.hint.v1";
 const nameOf = (p: string) => p.split(/[\\/]/).pop() ?? p;
 const pathKey = (p: string) => { const normalized = p.replace(/\\/g, "/"); return /^(?:[a-z]:|\/\/)/i.test(normalized) ? normalized.toLowerCase() : normalized; };
 
@@ -29,7 +31,7 @@ const viewer: Viewer = {
     let history: ImageHistory | null = null;
     const root = document.createElement("div"); root.className = "image-root va-viewer";
     const bar = document.createElement("header"); bar.className = "image-bar";
-    const title = document.createElement("strong");
+    const title = document.createElement("strong"); title.className = "image-name";
     const status = document.createElement("span"); status.setAttribute("role", "status");
     const prev = iconButton("이전 이미지", "previous", "ArrowLeft"), next = iconButton("다음 이미지", "next", "ArrowRight");
     const zoomOut = iconButton("축소", "minus"), zoomIn = iconButton("확대", "plus"), fit = iconButton("화면에 맞춤", "fit", "Ctrl+0");
@@ -58,7 +60,15 @@ const viewer: Viewer = {
     const thumbs = document.createElement("nav"); thumbs.className = "image-thumbs"; thumbs.setAttribute("aria-label", "같은 폴더 이미지");
     thumbs.hidden = true; status.className = "va-status";
     const info = document.createElement("span"); info.className = "va-status image-info";
-    const footer = document.createElement("footer"); footer.className = "image-footer"; footer.append(status, info);
+    const meta = document.createElement("footer"); meta.className = "image-meta"; meta.append(status, title, info);
+    // Idle views show the image alone; one click on it slides the controls in over the bottom edge (docked while editing).
+    const controls = document.createElement("div"); controls.className = "image-controls"; controls.append(thumbs, coords, bar, meta);
+    let shown = false, lastNote = "";
+    const setControls = (on: boolean) => {
+      shown = on; root.classList.toggle("controls-shown", on);
+      if (!on) { menus.close(); if (controls.contains(document.activeElement)) (document.activeElement as HTMLElement).blur(); }
+    };
+    const note = (text: string) => { status.textContent = text; if (text && text !== lastNote) setControls(true); lastNote = text; };
     const actual = textButton("원본 크기 (100%)"); actual.onclick = () => setZoom(1);
     const copyPathItem = menuButton("파일 경로 복사", "Ctrl+Shift+C"); copyPathItem.onclick = () => { menus.close(); copyPath(); };
     const menus = documentBar(bar, { files:[save, copyPathItem], controls:[prev, next, zoomOut, zoomLabel, zoomIn, fit, copy, undo, redo, rotateLeft, rotate, flip, flipVertical, cropToggle, toggle], view:[
@@ -67,7 +77,7 @@ const viewer: Viewer = {
       { label:"전체 화면", shortcut:"F11", checked:isFullscreen, run:() => { void toggleFullscreen().catch(report); } },
       { label:"목록 새로고침", shortcut:"F5", run:() => { void refreshSources(true); }, disabled:() => busy },
     ] });
-    root.append(bar, coords, area, thumbs, footer); el.replaceChildren(root);
+    root.append(area, controls); el.replaceChildren(root);
     const report = (e: unknown) => { void platform.alert(errorMessage(e)).catch(() => {}); };
     const copyPath = () => { void platform.copyText(path).then(() => { toast("파일 경로를 복사했습니다"); }).catch(report); };
     // The number inputs are the single source of the crop rectangle; drags write into them.
@@ -105,7 +115,7 @@ const viewer: Viewer = {
       for (const b of [copy, rotate, rotateLeft, flip, flipVertical, cropToggle, toggle]) b.disabled = busy;
       undo.disabled = busy || !history?.previous; redo.disabled = busy || !history?.next;
       save.disabled = busy || !dirty;
-      toggle.setAttribute("aria-pressed", String(editing));
+      toggle.setAttribute("aria-pressed", String(editing)); root.classList.toggle("editing", editing);
       info.textContent = history ? describeImage({ width:history.state.width, height:history.state.height, path, bytes:known.byteLength, edited }) : "";
       for (const b of thumbs.querySelectorAll<HTMLButtonElement>("button")) {
         b.disabled = busy; b.setAttribute("aria-current", String(pathKey(b.dataset.path!) === pathKey(path)));
@@ -140,7 +150,7 @@ const viewer: Viewer = {
       try { await candidate.decode(); } catch (e) { URL.revokeObjectURL(nextUrl); throw e; }
       if (candidate.naturalWidth * candidate.naturalHeight > MAX_PIXELS) { URL.revokeObjectURL(nextUrl); throw new Error("이미지가 5천만 픽셀을 초과합니다."); }
       if (url) URL.revokeObjectURL(url);
-      path = target; url = nextUrl; original = candidate; known = new Uint8Array(bytes); image.src = url; dirty = false; edited = false; scale = 1; status.textContent = "";
+      path = target; url = nextUrl; original = candidate; known = new Uint8Array(bytes); image.src = url; dirty = false; edited = false; scale = 1; note("");
       history = new ImageHistory(candidate.naturalWidth, candidate.naturalHeight); canvas.width = canvas.height = 0;
       fitted = true; setCropping(false); editing = false;
       canvas.hidden = true; image.hidden = false;
@@ -158,7 +168,7 @@ const viewer: Viewer = {
     };
     const showState = () => {
       dirty = history!.dirty; edited = !history!.original;
-      image.hidden = edited; canvas.hidden = !edited; setCropping(false); status.textContent = "";
+      image.hidden = edited; canvas.hidden = !edited; setCropping(false); note("");
       refresh(); applyScale();
     };
     const draw = (transform: "rotate" | "rotate-left" | "flip" | "flip-vertical" | "crop") => {
@@ -194,13 +204,17 @@ const viewer: Viewer = {
       setZoom(scale * Math.exp(-Math.max(-300, Math.min(300, e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? area.clientHeight : 1))) * .002), {x:e.clientX, y:e.clientY});
     }, { passive:false });
     let pan: { x:number; y:number; left:number; top:number } | null = null;
+    // A click toggles the controls unless the press dragged or only closed an open menu (that closing runs after this handler).
+    let press = { x:0, y:0, moved:false, menu:false };
     area.onpointerdown = e => {
+      press = { x:e.clientX, y:e.clientY, moved:false, menu:menus.isOpen };
       if (e.button !== 0) return; e.preventDefault(); area.setPointerCapture(e.pointerId);
       const hit = cropHit(e);
       if (hit) { cropDrag = { kind:hit.kind, start:hit.point, rect:hit.rect, x:e.clientX, y:e.clientY, moved:false }; return; }
       pan = {x:e.clientX,y:e.clientY,left:area.scrollLeft,top:area.scrollTop}; area.classList.add("panning");
     };
     area.onpointermove = e => {
+      if (!press.moved && Math.hypot(e.clientX - press.x, e.clientY - press.y) >= DRAG_PX) press.moved = true;
       if (cropDrag) {
         if (!cropDrag.moved && Math.hypot(e.clientX - cropDrag.x, e.clientY - cropDrag.y) < DRAG_PX) return;
         cropDrag.moved = true;
@@ -210,6 +224,7 @@ const viewer: Viewer = {
       else if (!coords.hidden) { const hit = cropHit(e); area.style.cursor = hit ? CROP_CURSOR[hit.kind] : ""; }
     };
     const endPan = () => { pan = null; cropDrag = null; area.classList.remove("panning"); }; area.onpointerup = endPan; area.onpointercancel = endPan; area.onlostpointercapture = endPan;
+    area.onclick = () => { if (!press.moved && !press.menu && !editing) setControls(!shown); };
     area.ondblclick = e => { if (cropHit(e)) return; if (fitted) setZoom(1); else fit.click(); };
     copy.onclick = () => { void (async () => {
       if (!original || busy) return; busy = true; refresh();
@@ -224,8 +239,13 @@ const viewer: Viewer = {
     window.addEventListener("keydown", e => {
       if (menus.isOpen || document.querySelector("dialog[open]")) return;
       const handled = () => { e.preventDefault(); e.stopPropagation(); };
+      const hidden = !shown && !editing, plain = !e.ctrlKey && !e.metaKey && !e.shiftKey;
       if (e.key === "Escape" && !coords.hidden) { handled(); setCropping(false); }
       else if (e.key === "Escape" && isFullscreen()) { handled(); void toggleFullscreen().catch(report); }
+      else if (e.key === "Escape" && shown && !editing) { handled(); setControls(false); }
+      // Hidden controls are unreachable by Tab, so Tab brings them in; Alt+F / Alt+V open their menu once visible (documentBar handles that key).
+      else if (e.key === "Tab" && hidden && !e.altKey && plain) { handled(); setControls(true); bar.querySelector<HTMLElement>("button:not(:disabled)")?.focus(); }
+      else if (hidden && e.altKey && plain && (e.code === "KeyF" || e.code === "KeyV")) setControls(true);
       // The toggle keeps focus after opening the crop, and Esc already closes it, so Enter applies there too.
       else if (e.key === "Enter" && !coords.hidden && (e.target === cropToggle || !(e.target as HTMLElement)?.closest?.("button,a,select,summary"))) { handled(); if (!e.repeat) crop.click(); }
     }, true);
@@ -242,6 +262,10 @@ const viewer: Viewer = {
       else if (e.key === "ArrowRight") { e.preventDefault(); next.click(); }
       else if (e.ctrlKey && e.key.toLowerCase() === "s") { e.preventDefault(); save.click(); }
     });
+    // The title bar rewrites the attribute with the same value on every resize, so only the off-to-on change hides the controls.
+    let wasFullscreen = isFullscreen();
+    const fullscreenWatch = new MutationObserver(() => { const now = isFullscreen(); if (now && !wasFullscreen) setControls(false); wasFullscreen = now; });
+    fullscreenWatch.observe(document.documentElement, { attributes:true, attributeFilter:["data-fullscreen"] });
     let resizeFrame = 0;
     const resize = new ResizeObserver(() => {
       cancelAnimationFrame(resizeFrame); resizeFrame = requestAnimationFrame(() => { resizeFrame = 0; applyScale(); });
@@ -256,7 +280,7 @@ const viewer: Viewer = {
         const blob = await new Promise<Blob>((resolve, reject) => canvas.toBlob(b => b ? resolve(b) : reject(new Error("PNG 변환 실패")), "image/png"));
         await platform.writeImageCopy(target, path, new Uint8Array(await blob.arrayBuffer()));
         history!.markSaved(); dirty = false; refresh(); toast("편집 이미지를 저장했습니다");
-        await refreshFolder().catch(() => { status.textContent = "이미지는 저장했지만 폴더 목록을 갱신할 수 없습니다."; });
+        await refreshFolder().catch(() => { note("이미지는 저장했지만 폴더 목록을 갱신할 수 없습니다."); });
       } finally { busy = false; refresh(); }
     })().catch(report); };
     const syncNavigation = () => {
@@ -297,17 +321,18 @@ const viewer: Viewer = {
             else await load(path);
           }
         } catch { notes.push("원본을 다시 읽을 수 없습니다. 표시 중인 이미지와 편집 내용은 유지합니다."); }
-        status.textContent = notes.join(" · ") || (manual ? "이미지 목록을 갱신했습니다." : "");
+        note(notes.join(" · ")); if (manual && !notes.length) toast("이미지 목록을 갱신했습니다");
       } finally { busy = false; refresh(); }
     };
     registerUpdateGuard(() => dirty || busy, value => { approved = value; });
     await platform.onCloseRequested(confirmLeave);
     window.addEventListener("focus", () => { void refreshSources(); });
     window.addEventListener("beforeunload", e => { if (!approved && (dirty || busy)) e.preventDefault(); });
-    window.addEventListener("unload", () => { resize.disconnect(); cancelAnimationFrame(resizeFrame); if (url) URL.revokeObjectURL(url); });
+    window.addEventListener("unload", () => { fullscreenWatch.disconnect(); resize.disconnect(); cancelAnimationFrame(resizeFrame); if (url) URL.revokeObjectURL(url); });
     try {
       await load(initial);
-      await refreshFolder().catch(() => { status.textContent = "폴더 목록을 읽을 수 없습니다. 현재 이미지는 열었습니다."; });
+      await refreshFolder().catch(() => { note("폴더 목록을 읽을 수 없습니다. 현재 이미지는 열었습니다."); });
+      try { if (!localStorage.getItem(HINT_KEY)) { localStorage.setItem(HINT_KEY, "1"); toast("화면을 클릭하면 도구가 나타납니다"); } } catch { /* no storage: no hint */ }
     } finally { busy = false; refresh(); }
   },
 };
