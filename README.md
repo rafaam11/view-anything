@@ -236,7 +236,8 @@ Windows 설치 · 서명 업데이트 · 제거와 Linux deb/AppImage의 실제 
 
 ## 릴리스 노트
 
-- [v0.22.0](docs/release/v0.22.0.md) — 최신
+- [v0.23.0](docs/release/v0.23.0.md) — 최신
+- [v0.22.0](docs/release/v0.22.0.md)
 - [v0.21.0](docs/release/v0.21.0.md)
 - [v0.20.0](docs/release/v0.20.0.md)
 - [v0.19.3](docs/release/v0.19.3.md)
