@@ -20,6 +20,7 @@ viewers["md"] = loadMd;
 viewers["markdown"] = loadMd;
 viewers["csv"] = () => import("./data/csv-viewer").then((m) => m.default);
 viewers["pdf"] = () => import("./pdf/viewer").then((m) => m.default);
+viewers["sculta"] = () => import("./sculta/viewer").then((m) => m.default);
 const loadStructured = () => import("./data/structured-viewer").then((m) => m.default);
 for (const ext of ["json", "yaml", "yml"]) viewers[ext] = loadStructured;
 viewers["docx"] = () => import("./office/docx-viewer").then((m) => m.default);

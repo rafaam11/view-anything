@@ -5,6 +5,7 @@
  */
 type Language = { default: import("highlight.js").LanguageFn };
 const LOADERS: Record<string, () => Promise<Language>> = {
+  sculta: () => import("../sculta/language"),
   c: () => import("highlight.js/lib/languages/c"),
   cpp: () => import("highlight.js/lib/languages/cpp"),
   python: () => import("highlight.js/lib/languages/python"),

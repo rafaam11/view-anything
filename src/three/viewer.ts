@@ -13,11 +13,11 @@ import { ScenePanel } from "./core/panel";
 import { ViewTools } from "./core/view-tools";
 import { Banner } from "./core/banner";
 import { keyAction, type KeyAction } from "./core/keys";
-import { Menubar } from "./core/menubar";
+import { Menubar, type MenuItem } from "./core/menubar";
 import { buildToolbar, focusCanvas, navigationSelect, viewMenuItems } from "./core/view-menu";
 import { formatProgress, formatStatus, progressPercent, RetryableCadError, type Phase } from "./worker/protocol";
 import { canCoarsen } from "./worker/cad-params";
-import { loadGltfFile, loadMeshFile } from "./load";
+import { loadGltfFile, loadMeshFile, parseGltfBytes } from "./load";
 import { workerRunner } from "./geometry-worker";
 import type { CloudController } from "./cloud/controller";
 import { pointCount } from "./core/info";
@@ -132,16 +132,17 @@ export class ThreeViewer {
   private clouds: CloudController | null = null;
   private cloudLoading: Promise<CloudController> | null = null;
 
-  constructor(readonly stage: Stage, root: HTMLElement) {
+  constructor(readonly stage: Stage, root: HTMLElement, private readonly generated?: { actions: MenuItem[]; ready(): boolean }) {
     const toolbar = buildToolbar((action) => this.run(action));
     toolbar.append(navigationSelect(stage.controls));
     toolbar.append(this.displaySelects());
     this.panel = new ScenePanel({
       toggle: (id, v) => this.setVisible(id, v),
-      remove: (id) => this.remove(id),
-      frame: (id, f) => this.setFileFrame(id, f),
+      remove: generated ? undefined : (id) => this.remove(id),
+      frame: generated ? undefined : (id, f) => this.setFileFrame(id, f),
       select: (id) => this.tools.select(id),
     });
+    if (generated) this.panel.setCollapsed(true);
     this.tools = new ViewTools(stage, {
       files: () =>
         this.model.files.flatMap((f) => {
@@ -166,8 +167,9 @@ export class ThreeViewer {
         label: "파일",
         accessKey: "f",
         items: fileMenu(() => this.menubar.close(), {
-          open: [{ label: "장면에 추가…", run: () => open(true) }],
+          open: generated ? [] : [{ label: "장면에 추가…", run: () => open(true) }],
           actions: [
+            ...(generated?.actions ?? []),
             { label: "HTML로 내보내기…", shortcut: "Ctrl+Shift+E", run: () => void this.exportHtml() },
             { label: "화면을 PNG로 저장…", run: () => void this.savePng(), disabled: () => this.exporting },
           ],
@@ -277,6 +279,7 @@ export class ThreeViewer {
    * objects are not all there yet). The exporter (glTF, meshopt, runtime) is a lazy chunk.
    */
   async savePng(): Promise<void> {
+    if (this.generated && !this.generated.ready()) return;
     if (this.exporting) return;
     try {
       const target = await platform.saveDialog({ title: "화면을 PNG로 저장", defaultPath: screenshotPath(this.model.files[0]?.path), filters: [{ name: "PNG", extensions: ["png"] }] });
@@ -288,6 +291,7 @@ export class ThreeViewer {
   }
 
   async exportHtml(): Promise<void> {
+    if (this.generated && !this.generated.ready()) return;
     if (this.exporting) return;
     if (this.clouds?.isBusy()) { this.banner.info("포인트클라우드 작업이 끝난 뒤 내보내세요."); return; }
     if (this.entries.size > 0) {
@@ -329,6 +333,39 @@ export class ThreeViewer {
       this.exporting = false;
       this.clouds?.unlockExport();
     }
+  }
+
+  /** Keep the previous scene until the new GLB parses and uploads successfully. */
+  async replaceGenerated(path: string, bytes: ArrayBuffer, signal: AbortSignal): Promise<void> {
+    const scene = await parseGltfBytes(bytes, undefined, signal);
+    const name = baseName(path), id = `f${this.nextId++}`;
+    const { root, built } = adoptGltfScene(scene, name, id);
+    const old = this.model.files[0];
+    const file: SceneFile = { id, path, name, format: "glb", sourceFrame: "yup-rh", sourceUnit: "m", root };
+    if (this.exporting || signal.aborted || !built.renderables.length) {
+      disposeObject(built.group);
+      signal.throwIfAborted();
+      throw new Error(this.exporting ? "HTML 내보내기가 끝나면 F5로 갱신하세요." : "표시할 형상이 없습니다.");
+    }
+    try {
+      if (old) this.stage.setObjectVisible(this.objects.get(old.id)!.group, false);
+      this.stage.add(built.group, built.renderables, { frame: file.sourceFrame, unit: file.sourceUnit });
+      if (!old) this.stage.fitAll("iso");
+      await this.stage.reveal(built.renderables, renderableSizes(built.renderables), undefined, signal);
+      signal.throwIfAborted();
+    } catch (e) {
+      this.tools.fileRemoved(id, built.group);
+      this.stage.remove(built.group);
+      disposeObject(built.group);
+      if (old) this.stage.setObjectVisible(this.objects.get(old.id)!.group, old.root.visible);
+      throw e;
+    }
+    if (old) this.discard(old.id);
+    this.model.files.push(file);
+    this.objects.set(id, built);
+    this.panel.addFile(file);
+    this.stage.updateBounds();
+    this.tools.prebuild(built.group);
   }
 
   /** Take the 3D files of `paths` (appended to the scene); return the rest. `newWindow`: take nothing. */
@@ -409,6 +446,7 @@ export class ThreeViewer {
   }
 
   private updateTitle(): void {
+    if (this.generated) return;
     void platform.setWindowTitle(windowTitle(this.panel.names())).catch(() => {});
   }
 

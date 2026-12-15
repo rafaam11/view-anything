@@ -39,6 +39,7 @@ Markdown(읽기 + Typora식 WYSIWYG 편집), 3D(STEP/IGES/STL/OBJ/PLY/glTF/GLB, 
 - ICP 측정: `cargo run --release --manifest-path src-tauri/Cargo.toml --example bench-registration -- 1000000 100000`. 합성 배열만 사용하며 인자는 원본 점 수와 표본 상한이다.
 
 ## 3D 모듈 구조 (`src/three/`)
+- Sculta(`src/sculta/`)는 독립 지연 로딩 뷰어다. 일반 3D append 대상에 넣지 않는다. Rust `src-tauri/src/sculta/`가 별도 설치한 CLI(v0.4.7 검증)에 표준 입력과 `--strict --scene --no-fs`를 사용한다. GLB는 Y-up·m으로 ThreeViewer에 전달한다. 외부 변경 감지와 저장 충돌 보호를 유지하고 엔진을 번들에 넣지 않는다.
 - `formats.ts`: 확장자 판별, 바이너리 STL 판별. three를 import하지 않는다(진입 청크에서 쓴다).
 - `viewer.ts`: 앱 3D 뷰어(레지스트리가 lazy import). 파일 큐, 드롭·append, 패널, 메뉴바, 진행률·배너. Tauri(`platform.ts`)를 쓰는 앱 전용 코드다.
 - `cloud/`: PCD/점 PLY의 앱 전용 지연 로딩 UI. Rust 세션의 25,000점 청크로 표시하며(GPU 업로드는 12ms 시간 예산마다 양보, 숨긴 창은 타이머로 양보) GPU ID로 원본점을 조회한다. 미리보기/적용/20회 undo·redo/다른 이름 저장과 HTML 내보내기 잠금, 화면 갱신 실패 복구를 관리한다.

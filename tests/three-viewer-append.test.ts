@@ -18,6 +18,7 @@ vi.mock("../src/platform", () => ({
 type Loader = (path: string, signal?: AbortSignal) => Promise<unknown>;
 let loadImpl: Loader;
 vi.mock("../src/three/load", () => ({
+  parseGltfBytes: () => loadImpl("generated"),
   loadMeshFile: (path: string, _f: string, _p: unknown, signal?: AbortSignal) => loadImpl(path, signal),
   loadGltfFile: (path: string, _p: unknown, signal?: AbortSignal) => loadImpl(path, signal),
 }));
@@ -71,6 +72,7 @@ function fakeStage() {
       fire();
     }),
     fitAll: vi.fn(),
+    updateBounds: fire,
     setView: vi.fn(),
     setDisplay: vi.fn(),
     setObjectFrame: vi.fn(),
@@ -103,6 +105,28 @@ beforeEach(() => {
   revealGate = null;
   revealSignals = [];
   loadImpl = async () => parsed();
+});
+
+test("generated GLB retains camera, rolls back failed uploads and disposes replaced geometry", async () => {
+  const v = make();
+  const { Mesh, BoxGeometry } = await import("three");
+  const scene = () => new Group().add(new Mesh(new BoxGeometry()));
+  const first = scene();
+  const dispose = vi.spyOn((first.children[0] as Mesh).geometry, "dispose");
+  const swap = () => v.replaceGenerated("part.sculta", new ArrayBuffer(0), new AbortController().signal);
+  loadImpl = async () => first;
+  await swap();
+  expect(v.model.files[0]).toMatchObject({ sourceUnit: "m", sourceFrame: "yup-rh" });
+  loadImpl = async () => scene();
+  stage.reveal.mockRejectedValueOnce(new Error("upload"));
+  await expect(swap()).rejects.toThrow("upload");
+  expect(first.visible).toBe(true);
+  expect(dispose).not.toHaveBeenCalled();
+  await swap();
+  expect(stage.fitAll).toHaveBeenCalledTimes(1);
+  expect(dispose).toHaveBeenCalledOnce();
+  expect(stage.content.children).toHaveLength(1);
+  expect(v.objects.size).toBe(1);
 });
 
 test("accept takes 3D files (queued, one at a time) and returns the rest", async () => {

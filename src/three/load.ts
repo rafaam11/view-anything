@@ -143,9 +143,14 @@ export async function loadGltfFile(path: string, onProgress: ProgressFn, signal?
   });
   signal?.throwIfAborted();
   onProgress("parse", 0, 0);
+  return parseGltfBytes(data, path, signal);
+}
+
+export async function parseGltfBytes(data: ArrayBuffer, path?: string, signal?: AbortSignal): Promise<Object3D> {
   const manager = new LoadingManager();
   manager.setURLModifier((url) => {
     if (/^(data|blob):/i.test(url)) return url;
+    if (!path) throw new Error("생성 모델의 외부 리소스는 지원하지 않습니다.");
     const abs = resolveSibling(path, url);
     // An unresolvable reference fails that one resource (GLTFLoader reports it) instead of reading elsewhere.
     return abs === null ? "about:blank#refused" : platform.assetUrl(abs);

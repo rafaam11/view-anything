@@ -132,6 +132,12 @@
         "name": "com.rafaam11.viewanything.model",
         "description": "3D Model",
         "role": "Viewer"
+      },
+      {
+        "ext": ["sculta"],
+        "name": "com.rafaam11.viewanything.sculta",
+        "description": "Sculta Model",
+        "role": "Viewer"
       }
     ]
   },

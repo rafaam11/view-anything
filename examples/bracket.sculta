@@ -1,0 +1,3 @@
+units("mm")
+base = box(120, 80, 10) | cut(cyl(15, 20))
+support = box(10, 60, 50) | move(50, 0, 30)

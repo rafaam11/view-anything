@@ -1,4 +1,5 @@
 mod args;
+mod sculta;
 mod cloud;
 mod hwp_backup;
 mod update;
@@ -394,10 +395,12 @@ pub fn run() {
     tauri::Builder::default()
         .manage(update::Coordinator::default())
         .manage(cloud::Clouds::default())
+        .manage(sculta::Jobs::default())
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::Destroyed) {
                 let app = window.app_handle().clone();
                 let owner = window.label().to_owned();
+                app.state::<sculta::Jobs>().close(&owner);
                 tauri::async_runtime::spawn_blocking(move || app.state::<cloud::Clouds>().close_window(&owner));
             }
         })
@@ -420,6 +423,10 @@ pub fn run() {
             read_file,
             write_file,
             read_file_raw,
+            sculta::sculta_detect,
+            sculta::sculta_preview,
+            sculta::sculta_export,
+            sculta::sculta_cancel,
             write_file_raw,
             write_file_checked,
             write_file_new,

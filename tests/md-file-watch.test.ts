@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { watchFile, type FileStamp } from "../src/md/file-watch";
+import { watchFile, type FileStamp } from "../src/file-watch";
 
 let stamp: FileStamp;
 let paused: boolean;

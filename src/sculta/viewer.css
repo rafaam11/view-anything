@@ -1,0 +1,18 @@
+.sculta {
+  position: fixed; inset: var(--va-titlebar-height) 0 0;
+  display: flex; flex-direction: column; background: var(--bg); color: var(--fg);
+}
+.sculta [hidden] { display:none !important; }
+.sculta-bar {
+  display:flex; align-items:center; gap:8px; padding:4px 12px;
+  border-bottom:1px solid var(--border); font-size:var(--font-size-ui);
+}
+.sculta-bar [role=status] { flex:1; min-width:0; overflow-wrap:anywhere; max-height:5em; overflow:auto; }
+.sculta-body { flex:1; display:flex; min-height:0; }
+.sculta-body > .text-root { flex:none; height:100%; width:35%; min-width:0; }
+.sculta-body > .va3d { position:relative; inset:auto; flex:1; min-width:0; }
+.sculta-body .va3d-menubar .va3d-menu { max-height:calc(100vh - var(--va-titlebar-height) - 180px); }
+.sculta-body .va3d-toolbar { flex-wrap:wrap; justify-content:flex-end; max-width:calc(100% - 128px); }
+.sculta-divider { width:6px; background:var(--border); cursor:col-resize; touch-action:none; }
+.sculta-divider:hover, .sculta-divider:focus-visible { background:var(--accent); }
+.sculta-setup { display:flex; gap:12px; flex-wrap:wrap; align-items:center; justify-content:center; padding:12px; }

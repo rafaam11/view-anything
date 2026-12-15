@@ -19,7 +19,7 @@ import { CONFLICT_READ_MODE, COPY_SAVED, DISCARD, DISCARD_CLOSE, SAVED, errorMes
 import { applyPreferences, DEFAULTS, preferences } from "../settings/preferences";
 import { addCodeCopyButtons, imagesReady } from "./decorate";
 import { addSectionFolds, foldAll, REVEAL, requestReveal, reveal } from "./fold";
-import { watchFile } from "./file-watch";
+import { watchFile } from "../file-watch";
 import { createFind } from "./find";
 import { createWheelStepper, sizeShortcut, stepMdSize } from "./font-size";
 
