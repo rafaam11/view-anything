@@ -15,6 +15,7 @@ export interface ToolStage {
   /** Display-frame overlay group (the selection box goes here). */
   readonly overlay: Object3D;
   readonly camera: Camera;
+  readonly viewCamera?: Camera;
   readonly displayToWorld: Matrix4;
   readonly canvas: HTMLElement;
   requestRender(): void;
@@ -78,6 +79,11 @@ export class ViewTools {
   private extent = 0;
   private hoverAt: { x: number; y: number } | null = null;
   private hoverFrame = 0;
+  scenePick?: {
+    accept(o: Object3D): boolean;
+    choose(objects: Object3D[], event: PointerEvent): void;
+  };
+  cancelClick() { this.press=null; this.pressed=false; }
   private press: { x: number; y: number } | null = null;
   /** A pointer button is down on the canvas (orbit/pan): no re-picking per camera change. */
   private pressed = false;
@@ -122,9 +128,11 @@ export class ViewTools {
       this.pressed = false;
       const p = this.press;
       this.press = null;
-      if (e.button === 0 && p && Math.hypot(e.clientX - p.x, e.clientY - p.y) <= CLICK_SLOP) this.click(e.clientX, e.clientY);
+      if (e.button === 0 && p && Math.hypot(e.clientX - p.x, e.clientY - p.y) <= CLICK_SLOP) this.click(e.clientX, e.clientY, e);
     });
+    canvas.addEventListener("pointercancel", () => this.cancelClick());
     canvas.addEventListener("pointermove", (e) => {
+      if (this.press && Math.hypot(e.clientX-this.press.x,e.clientY-this.press.y)>CLICK_SLOP) this.press=null;
       if (e.buttons !== 0) return; // orbiting or panning: keep the last readout
       this.hoverAt = { x: e.clientX, y: e.clientY };
       this.rehover();
@@ -351,9 +359,9 @@ export class ViewTools {
     return new Vector2(((x - r.left) / Math.max(1, r.width)) * 2 - 1, -((y - r.top) / Math.max(1, r.height)) * 2 + 1);
   }
 
-  private pickAt(x: number, y: number): PickResult {
+  private pickAt(x: number, y: number, candidates?: import("three").Intersection[]): PickResult {
     const clipped = this.clipper.active() ? (p: Vector3) => this.clipper.clipped(p) : undefined;
-    return this.picker.pick(this.stage.content, this.stage.camera, this.ndc(x, y), { build: true, clipped });
+    return this.picker.pick(this.stage.content, this.stage.viewCamera ?? this.stage.camera, this.ndc(x, y), { build: true, clipped, candidates, accept: candidates ? this.scenePick?.accept : undefined });
   }
 
   /**
@@ -361,10 +369,15 @@ export class ViewTools {
    * on the ray without its BVH yet is never brute-forced: the click is ignored with a notice and
    * the BVH is built in the worker (above the hover limit, only for meshes someone clicks at).
    */
-  click(x: number, y: number): void {
-    const { hit, waiting } = this.pickAt(x, y);
+  click(x: number, y: number, event?: PointerEvent): void {
+    const candidates = this.scenePick && event ? [] as import("three").Intersection[] : undefined;
+    const { hit, waiting } = this.pickAt(x, y, candidates);
     if (waiting) {
       this.cursor.textContent = "선택 준비 중… 잠시 후 다시 클릭하세요";
+      return;
+    }
+    if (candidates && event && this.scenePick) {
+      this.scenePick.choose([...new Set(candidates.sort((a,b) => a.distance - b.distance).map(h => h.object))], event);
       return;
     }
     this.select(hit ? this.nodeOf(hit.object) : null);

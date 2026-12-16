@@ -77,6 +77,8 @@ export function formatPoint(p: readonly number[], decimals: number): string {
 }
 
 export interface PickOptions {
+  accept?(mesh: Mesh): boolean;
+  candidates?: Intersection[];
   /**
    * Build missing BVHs: small meshes right away, big ones in the geometry worker (they are
    * skipped until ready, see `PickResult.waiting`). Off: small meshes get a plain raycast, big
@@ -157,12 +159,12 @@ export class Picker {
     const visit = (o: Object3D) => {
       if (!o.visible) return;
       const mesh = o as Mesh;
-      if (mesh.isMesh && !o.userData.vaEdges) {
+      if (mesh.isMesh && !o.userData.vaEdges && opts.accept?.(mesh) !== false) {
         const g = mesh.geometry;
         if (!g.boundingSphere) g.computeBoundingSphere();
         this.sphere.copy(g.boundingSphere!).applyMatrix4(mesh.matrixWorld);
         const reach = Math.max(0, ray.origin.distanceTo(this.sphere.center) - this.sphere.radius);
-        if (ray.intersectsSphere(this.sphere) && !(best && reach > best.distance)) {
+        if (ray.intersectsSphere(this.sphere) && !(best && !opts.candidates && reach > best.distance)) {
           const n = triangles(g);
           const small = n <= syncLimit && n <= budget;
           if (!g.boundsTree && small && opts.build) {
@@ -179,6 +181,7 @@ export class Picker {
           }
           for (const h of this.hits) {
             if (opts.clipped?.(h.point)) continue;
+            opts.candidates?.push(h);
             if (!best || h.distance < best.distance) best = h;
           }
         }

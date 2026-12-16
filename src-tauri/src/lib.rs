@@ -425,6 +425,8 @@ pub fn run() {
             read_file_raw,
             sculta::sculta_detect,
             sculta::sculta_preview,
+            sculta::sculta_statistics,
+            sculta::sculta_view_state,
             sculta::sculta_export,
             sculta::sculta_cancel,
             write_file_raw,

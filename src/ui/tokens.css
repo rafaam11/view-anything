@@ -7,6 +7,18 @@
  */
 :root {
   --bg: #ffffff;
+  --sc-base: #ffffff;
+  --sc-side: #f6f8fa;
+  --sc-surface: #ffffff;
+  --sc-line: #d1d9e0;
+  --sc-text: #1f2328;
+  --sc-muted: #59636e;
+  --sc-accent: #0969da;
+  --sc-violet: #8250df;
+  --sc-blue: #0969da;
+  --sc-amber: #9a6700;
+  --sc-rose: #b5473a;
+  --sc-green: #1a7f37;
   --bg-overlay: #ffffff;
   --bg-inset: #f6f8fa;
   --fg: #1f2328;
@@ -35,6 +47,10 @@
   color-scheme: light;
 
   /* Theme-independent: derived from the colours above, so they follow the theme. */
+  --scene-selection: #ff9800;
+  --scene-x: #e5484d;
+  --scene-y: #38a169;
+  --scene-z: #3983ed;
   --on-accent: #ffffff;
   --on-danger: #ffffff;
   --danger: #c42b1c;
@@ -67,6 +83,18 @@
 @media (prefers-color-scheme: dark) {
   :root[data-theme="system"] {
     --bg: #0d1117;
+    --sc-base: #161918;
+    --sc-side: #1c201f;
+    --sc-surface: #202524;
+    --sc-line: #343b38;
+    --sc-text: #e7ebe8;
+    --sc-muted: #9aa49f;
+    --sc-accent: #4fb7a4;
+    --sc-violet: #aa8ccc;
+    --sc-blue: #6aa6e0;
+    --sc-amber: #d8a24a;
+    --sc-rose: #e08ac0;
+    --sc-green: #6fc08a;
     --bg-overlay: #161b22;
     --bg-inset: #010409;
     --fg: #e6edf3;
@@ -96,6 +124,18 @@
 }
 :root[data-theme="dark"] {
   --bg: #0d1117;
+  --sc-base: #161918;
+  --sc-side: #1c201f;
+  --sc-surface: #202524;
+  --sc-line: #343b38;
+  --sc-text: #e7ebe8;
+  --sc-muted: #9aa49f;
+  --sc-accent: #4fb7a4;
+  --sc-violet: #aa8ccc;
+  --sc-blue: #6aa6e0;
+  --sc-amber: #d8a24a;
+  --sc-rose: #e08ac0;
+  --sc-green: #6fc08a;
   --bg-overlay: #161b22;
   --bg-inset: #010409;
   --fg: #e6edf3;
@@ -144,4 +184,16 @@
   --focus-ring: 2px solid #f5f5f5;
   color: var(--fg);
   color-scheme: dark;
+}
+
+/* Local workbench palette. Native dialogs and other viewers keep the app palette. */
+.sculta {
+  --bg: var(--sc-base);
+  --fg: var(--sc-text);
+  --muted: var(--sc-muted);
+  --bg-inset: var(--sc-side);
+  --bg-overlay: var(--sc-surface);
+  --border: var(--sc-line);
+  --accent: var(--sc-accent);
+  --accent-text: var(--sc-accent);
 }

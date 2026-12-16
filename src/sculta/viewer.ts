@@ -12,6 +12,10 @@ import { textButton } from "../ui/icons";
 import { CONFLICT_RELOAD, DISCARD_CLOSE, DISCARD_RELOAD, SAVED, errorMessage } from "../ui/strings";
 import { toast } from "../ui/toast";
 import { registerUpdateGuard } from "../update/guard";
+import { ParameterPanel } from "./parameter-panel";
+import { loadView, saveView } from "./persistence";
+import { SceneEditor, type Statistics } from "./scene-editor";
+import { layout } from "./ui";
 import { Preview } from "./preview";
 import "../text/viewer.css";
 import "./viewer.css";
@@ -59,25 +63,6 @@ function sourcePane() {
   const divider = element("div", "sculta-divider");
   divider.tabIndex = 0;
   divider.setAttribute("role", "separator");
-  divider.setAttribute("aria-orientation", "vertical");
-  divider.setAttribute("aria-label", "코드 영역 너비");
-  const resize = (v: number) => {
-    const width = Math.max(20, Math.min(70, v));
-    pane.style.width = width + "%";
-    divider.setAttribute("aria-valuenow", String(Math.round(width)));
-  };
-  resize(35);
-  divider.onpointerdown = e => divider.setPointerCapture(e.pointerId);
-  divider.onpointermove = e => {
-    if (!divider.hasPointerCapture(e.pointerId)) return;
-    const rect = pane.parentElement!.getBoundingClientRect();
-    resize(100 * (e.clientX - rect.left) / rect.width);
-  };
-  divider.onkeydown = e => {
-    if (!["ArrowLeft", "ArrowRight"].includes(e.key)) return;
-    e.preventDefault(); e.stopPropagation();
-    resize(parseFloat(pane.style.width) + (e.key === "ArrowLeft" ? -5 : 5));
-  };
   return { pane, editor, divider, paint };
 }
 
@@ -106,17 +91,22 @@ const viewer: Viewer = {
     setup.hidden = true;
     bar.append(edit, status);
     model.append(canvas);
-    body.append(pane, divider, model);
-    root.append(bar, setup, body);
+    const toolbar=element("div","sc-workbench");
+    toolbar.append(bar);
+    const panels = layout(body,toolbar,model,pane,divider);
+    root.append(toolbar, setup, body);
     host.replaceChildren(root);
     editor.value = normalize(meta.text);
     const dirty = () => editor.value !== normalize(meta.text);
+    let params: ParameterPanel | undefined;
     function refresh() {
       const mixed = lineEndings(meta.text).mixed;
       pane.hidden = divider.hidden = !editing && setup.hidden;
-      editor.readOnly = busy || mixed || !editing;
+      const readOnly = busy || mixed || !editing;
+      if (readOnly !== editor.readOnly) { editor.readOnly = readOnly; params?.paint(); }
       edit.disabled = busy || (mixed && !setup.hidden);
       edit.textContent = mixed ? (editing ? "코드 닫기" : "코드 보기") : (editing ? "편집 끝내기" : "코드 편집");
+      status.dataset.error=String(conflict || (!valid && !!note && !note.includes("생성 중") && !note.includes("확인 중")));
       status.textContent = (conflict ? "외부 변경 감지 · 편집 내용 유지 중 · " : "") + (mixed ? "혼합 줄바꿈 · 읽기 전용 · " : "") + note;
       void platform.setWindowTitle((dirty() ? "● " : "") + name).catch(() => {});
     }
@@ -134,6 +124,7 @@ const viewer: Viewer = {
       meta = decoded;
       conflict = false;
       editor.value = normalize(meta.text);
+      params?.reset(); codeHistory.length = redoHistory.length = 0; lastCode = editor.value;
       paint(); schedule();
     }
     const reload = exclusive(async () => {
@@ -176,7 +167,7 @@ const viewer: Viewer = {
     };
     const mesh = (format: string) => exclusive(async () => {
       if (!valid) return;
-      const target = await platform.saveDialog({ title: format.toUpperCase() + " 내보내기",
+      const target = await platform.saveDialog({ title: format.toUpperCase() + " 내보내기 (Sculta 코드 기준)",
         defaultPath: path.replace(/\.sculta$/i, "." + format), filters: [{ name: format.toUpperCase(), extensions: [format] }] });
       if (!target) return;
       const data = await invoke<ArrayBuffer>("sculta_export", { code: editor.value, format });
@@ -222,13 +213,16 @@ const viewer: Viewer = {
       await platform.notice("WebGL2를 사용할 수 없어 Sculta 코드를 텍스트로 열었습니다.", "warning");
       return;
     }
-    const three = new ThreeViewer(stage, model, {
+    const stored = loadView(path).catch(()=>{ note="저장된 뷰어 상태를 읽지 못했습니다."; refresh(); return undefined; });
+    const three: ThreeViewer = new ThreeViewer(stage, model, {
       ready,
       actions: [
         { label: "저장", shortcut: "Ctrl+S", run: save, disabled: () => busy || !dirty() },
         { label: "다른 이름으로 저장…", run: copy },
         { label: "다시 읽기", run: reload },
         { label: "모델 다시 생성", shortcut: "F5", run: () => regenerate() },
+        { label: "뷰어 상태 저장", run: exclusive(()=>saveView(path,scene.snapshot())), disabled:()=>!three.model.files.length||busy },
+        { label: "저장한 뷰어 상태 삭제…", run: exclusive(()=>saveView(path)) },
         { label: "Sculta CLI 지정…", run: select },
         { separator: true },
         ...["glb", "stl", "step"].map(format => ({
@@ -236,13 +230,69 @@ const viewer: Viewer = {
         })),
       ],
     });
+    three.hierarchy = panels;
+    const scene = new SceneEditor(three, panels.left, panels.right, model, editor);
+    scene.showCode=(start,length)=>{
+      if (!editing) edit.click();
+      requestAnimationFrame(()=>{
+        editor.focus();editor.setSelectionRange(start,start+length);
+        const line=editor.value.slice(0,start).split("\n").length;
+        editor.scrollTop=Math.max(0,(line-3)*parseFloat(getComputedStyle(editor).lineHeight));
+      });
+    };
+    const codeHistory: string[] = [], redoHistory: string[] = [];
+    let lastCode = editor.value, lastTime = 0, lastSource = "";
+    function changed(source:string) {
+      const now = performance.now();
+      if (source !== lastSource || now - lastTime > 500) {
+        codeHistory.push(lastCode);
+        if (codeHistory.length > 50) codeHistory.shift();
+      }
+      lastCode = editor.value; lastTime = now; lastSource = source; redoHistory.length = 0;
+      if (source === "code") params?.paint();
+      paint(true); schedule(source === "code" ? 500 : 300);
+    }
+    params = new ParameterPanel(editor,name=>changed("parameter:"+name),()=>edit.click());
+    panels.right.append(params.root);
+    const parameters = params;
+    const tabs = panels.right.querySelector(".sc-tabs")!;
+    const details = panels.right.querySelector<HTMLElement>(".sc-details")!;
+    const switchTab = (show:boolean) => {
+      details.hidden=show; parameters.root.hidden=!show;
+      tabs.children[0].setAttribute("aria-pressed",String(!show));
+      tabs.children[1].setAttribute("aria-pressed",String(show));
+    };
+    const paramTab = textButton("Parameters","ghost");
+    paramTab.onclick=()=>switchTab(true);
+    tabs.children[0].addEventListener("click",()=>switchTab(false));
+    tabs.children[0].after(paramTab);
+    switchTab(false);
+    for (const host of [editor,params.root]) host.addEventListener("keydown",e=>{
+      if (!(e instanceof KeyboardEvent) || !e.ctrlKey || e.isComposing || editor.readOnly || !["KeyZ","KeyY"].includes(e.code)) return;
+      const redo=e.code==="KeyY";
+      const code=(redo?redoHistory:codeHistory).pop();
+      e.preventDefault();
+      if (code==null) return;
+      (redo?codeHistory:redoHistory).push(editor.value);
+      lastSource=""; editor.value=lastCode=code;
+      paint(); params?.paint(); schedule(300);
+    });
+    const reports=new WeakMap<ArrayBuffer, Statistics>();
     const preview = new Preview({
       cancel: revision => { void invoke("sculta_cancel", { revision }).catch(() => {}); },
-      generate: (code, revision) => {
+      generate: async (code, revision) => {
         checkSize(new TextEncoder().encode(code).length);
-        return invoke<ArrayBuffer>("sculta_preview", { code, revision });
+        const bytes=await invoke<ArrayBuffer>("sculta_preview", { code, revision });
+        const stats=await invoke<Statistics|null>("sculta_statistics",{revision}).catch(()=>null);
+        if (stats) reports.set(bytes,stats);
+        return bytes;
       },
-      replace: (bytes, signal) => three.replaceGenerated(path, bytes, signal),
+      replace: async (bytes, signal) => {
+        const saved=three.model.files.length ? undefined : await stored;
+        signal.throwIfAborted();
+        await three.replaceGenerated(path, bytes, signal);
+        scene.adopt(reports.get(bytes),saved);
+      },
       complete: error => {
         valid = error === undefined;
         note = valid ? "생성 완료" : (three.model.files.length ? "이전 모델 표시 중 · " : "") + errorMessage(error);
@@ -260,7 +310,7 @@ const viewer: Viewer = {
       if (installed) schedule();
       else void prepare(true);
     }
-    editor.oninput = () => { paint(true); schedule(500); };
+    editor.oninput = () => changed("code");
     window.addEventListener("keydown", e => {
       if (e.isComposing || e.defaultPrevented) return;
       if (e.key === "F5" || (e.ctrlKey && e.key.toLowerCase() === "r")) {

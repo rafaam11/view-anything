@@ -11,6 +11,7 @@ import {
   HemisphereLight,
   Matrix4,
   PerspectiveCamera,
+  OrthographicCamera,
   type Camera,
   Scene,
   Sphere,
@@ -220,6 +221,19 @@ export class Stage {
     });
   }
 
+  private parallel?: OrthographicCamera;
+  get viewCamera() { return this.parallel ?? this.camera; }
+  setParallel(on: boolean) {
+    this.parallel = on ? new OrthographicCamera() : undefined;
+    this.requestRender();
+    for (const fn of this.cameraListeners) fn();
+  }
+  cameraMoved() {
+    this.requestRender();
+    for (const fn of this.cameraListeners) fn();
+  }
+  afterRender?: () => void;
+
   private render(): void {
     if (this.disposed) return;
     const { near, far } = clipPlanes(
@@ -232,12 +246,23 @@ export class Stage {
       this.camera.far = far;
       this.camera.updateProjectionMatrix();
     }
-    this.renderer.render(this.scene, this.camera);
+    if (this.parallel) {
+      const c = this.parallel;
+      const half = this.camera.position.distanceTo(this.controls.target) * Math.tan(this.camera.fov * Math.PI / 360);
+      c.position.copy(this.camera.position);
+      c.quaternion.copy(this.camera.quaternion);
+      c.top = half; c.bottom = -half;
+      c.right = half * this.camera.aspect; c.left = -c.right;
+      c.near = near; c.far = far;
+      c.updateProjectionMatrix();
+    }
+    this.renderer.render(this.scene, this.viewCamera);
+    this.afterRender?.();
     this.placeAxisLabels();
   }
 
   private placeAxisLabels(): void {
-    const spots = axisLabelPositions(this.camera, this.displayMatrix, this.axisLength, this.width, this.height);
+    const spots = axisLabelPositions(this.viewCamera, this.displayMatrix, this.axisLength, this.width, this.height);
     spots.forEach((p, i) => {
       const label = this.axisLabels[i];
       label.hidden = !p.visible;
@@ -395,6 +420,11 @@ export class Stage {
    * Grid on the display frame's ground plane (through the origin, under the model) and axes at
    * the display origin, both sized from the content bounds and coloured from the theme.
    */
+  setGridVisible(on:boolean) {
+    this.helpers.visible=on;
+    for (const label of this.axisLabels) label.style.display=on?"":"none";
+    this.requestRender();
+  }
   private rebuildHelpers(): void {
     for (const child of [...this.helpers.children]) {
       this.helpers.remove(child);

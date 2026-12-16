@@ -27,6 +27,7 @@ const EXE: &str = if cfg!(windows) {
 struct Queue {
     revision: AtomicU64,
     worker: Mutex<()>,
+    stats: Mutex<Option<(u64, Statistics)>>,
 }
 #[derive(Default)]
 pub struct Jobs(Mutex<HashMap<String, Arc<Queue>>>);
@@ -117,12 +118,13 @@ fn run(
         }
         std::thread::sleep(Duration::from_millis(15));
     };
-    let mut text = String::new();
+    let mut bytes = Vec::new();
     File::open(log)
         .map_err(err)?
-        .take(65536)
-        .read_to_string(&mut text)
+        .take(if status.success() { 8 << 20 } else { 65536 })
+        .read_to_end(&mut bytes)
         .map_err(err)?;
+    let text = String::from_utf8_lossy(&bytes).into_owned();
     if !status.success() {
         return Err(serde_json::from_str::<serde_json::Value>(&text)
             .ok()
@@ -172,13 +174,72 @@ pub async fn sculta_detect(
     .map_err(err)?
 }
 
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
+pub struct Metrics {
+    volume: Option<f64>,
+    surface_area: Option<f64>,
+    watertight: Option<bool>,
+    verts: Option<u64>,
+    tris: Option<u64>,
+}
+
+type Statistics = HashMap<String, Metrics>;
+
+#[derive(serde::Deserialize)]
+struct Report {
+    parts: Statistics,
+}
+
+#[tauri::command]
+pub fn sculta_statistics(window: WebviewWindow, revision: u64) -> Option<Statistics> {
+    let queue = window.state::<Jobs>().queue(window.label());
+    let stats = queue.stats.lock().ok()?;
+    stats.as_ref().filter(|(id, _)| *id == revision).map(|(_, parts)| parts.clone())
+}
+
+#[tauri::command]
+pub async fn sculta_view_state(
+    window: WebviewWindow,
+    key: String,
+    action: String,
+    data: Option<String>,
+) -> Result<Option<String>, String> {
+    if key.len() != 64 || !key.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("잘못된 상태 키입니다.".into());
+    }
+    let dir = window.app_handle().path().app_local_data_dir().map_err(err)?.join("sculta-views");
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = dir.join(format!("{key}.json"));
+        const LIMIT: usize = 4 << 20;
+        match action.as_str() {
+            "save" => {
+                let text = data.filter(|d| d.len() <= LIMIT).ok_or("상태 저장 한도를 초과했습니다.")?;
+                fs::create_dir_all(&dir).map_err(err)?;
+                let mut tmp = tempfile::NamedTempFile::new_in(&dir).map_err(err)?;
+                tmp.write_all(text.as_bytes()).map_err(err)?;
+                tmp.persist(path).map_err(err)?;
+            }
+            "load" if path.exists() => {
+                let mut text = String::new();
+                File::open(path).map_err(err)?.take(LIMIT as u64 + 1).read_to_string(&mut text).map_err(err)?;
+                if text.len() > LIMIT { return Err("상태 파일이 너무 큽니다.".into()); }
+                return Ok(Some(text));
+            }
+            "delete" if path.exists() => fs::remove_file(path).map_err(err)?,
+            "load" | "delete" => {}
+            _ => return Err("알 수 없는 작업입니다.".into()),
+        }
+        Ok(None)
+    }).await.map_err(err)?
+}
+
 fn generate(
     path: &Path,
     code: &str,
     format: &str,
     timeout: u64,
     cancel: &dyn Fn() -> bool,
-) -> Result<Vec<u8>, String> {
+) -> Result<(Vec<u8>, Statistics), String> {
     if code.len() > SOURCE {
         return Err("코드가 1 MiB를 초과합니다.".into());
     }
@@ -189,7 +250,7 @@ fn generate(
         _ => return Err("지원하지 않는 형식입니다.".into()),
     };
     let dir = tempfile::tempdir().map_err(err)?;
-    run(
+    let report = run(
         path,
         &[
             "eval", "--strict", "--scene", "--no-fs", "--json", "--out", file, "-",
@@ -208,7 +269,8 @@ fn generate(
     if format == "glb" && !data.starts_with(b"glTF") {
         return Err("잘못된 GLB 출력입니다.".into());
     }
-    Ok(data)
+    let parts = serde_json::from_str::<Report>(&report).map(|r| r.parts).unwrap_or_default();
+    Ok((data, parts))
 }
 
 #[tauri::command]
@@ -258,14 +320,17 @@ async fn execute(
             return Err("작업 취소".into());
         }
         let path = paths.existing().ok_or("Sculta CLI를 찾을 수 없습니다.")?;
-        generate(
+        let (data, parts) = generate(
             &path,
             &code,
             &format,
             if revision.is_some() { 15 } else { 60 },
             &cancel,
-        )
-        .map(Response::new)
+        )?;
+        if let Some(id) = revision {
+            *queue.stats.lock().map_err(err)? = Some((id, parts));
+        }
+        Ok(Response::new(data))
     })
     .await
     .map_err(err)?
@@ -299,9 +364,10 @@ mod tests {
         let exe = PathBuf::from(env::var_os("SCULTA_TEST_EXE").unwrap());
         let code = "units(\"mm\")\nbase = box(120,80,10) | cut(cyl(15,20))\nsupport = box(10,10,50) | move(30,0,20)";
         for format in ["glb", "step", "stl"] {
-            let data = generate(&exe, code, format, 15, &|| false).unwrap();
+            let (data, parts) = generate(&exe, code, format, 15, &|| false).unwrap();
             assert!(data.len() > 100);
             if format == "glb" {
+                assert!(parts["base"].volume.is_some());
                 let n = u32::from_le_bytes(data[12..16].try_into().unwrap()) as usize;
                 let json: serde_json::Value = serde_json::from_slice(&data[20..20 + n]).unwrap();
                 assert_eq!(json["nodes"].as_array().unwrap().len(), 2);

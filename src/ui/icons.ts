@@ -1,4 +1,12 @@
 const paths = {
+  hand: '<path d="M6 13V6a1.5 1.5 0 0 1 3 0v5-7a1.5 1.5 0 0 1 3 0v7-6a1.5 1.5 0 0 1 3 0v7-4a1.5 1.5 0 0 1 3 0v7c0 4-2 6-6 6H9c-2 0-3-1-4-3l-3-5c-1-2 1-3 2-2Z"/>',
+  move3d: '<path d="M12 2v20M2 12h20M9 5l3-3 3 3M9 19l3 3 3-3M5 9l-3 3 3 3M19 9l3 3-3 3"/>',
+  scale3d: '<rect x="3" y="13" width="8" height="8" rx="1"/><rect x="3" y="3" width="18" height="18" rx="1" stroke-dasharray="3 3"/><path d="m11 13 9-9M14 4h6v6"/>',
+  viewCube: '<path d="m12 2 9 5v10l-9 5-9-5V7Zm0 20V12L3 7m9 5 9-5"/>',
+  eye: '<path d="M2 12Q12 -3 22 12Q12 27 2 12Z"/><circle cx="12" cy="12" r="3"/>',
+  eyeOff: '<path d="M2 12Q12 -3 22 12Q12 27 2 12ZM3 3L21 21"/>',
+  lock: '<rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/>',
+  unlock: '<rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0"/>',
   previous: '<path d="m15 5-7 7 7 7"/>', next: '<path d="m9 5 7 7-7 7"/>',
   plus: '<circle cx="10" cy="10" r="6"/><path d="m15 15 5 5M7 10h6m-3-3v6"/>',
   minus: '<circle cx="10" cy="10" r="6"/><path d="m15 15 5 5M7 10h6"/>',

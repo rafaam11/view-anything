@@ -108,6 +108,8 @@ export function isExportKey(e: Pick<KeyboardEvent, "code" | "ctrlKey" | "shiftKe
 export class ThreeViewer {
   readonly model: SceneModel = { files: [] };
   readonly objects = new Map<string, BuiltFile>();
+  beforeReplace?: () => void;
+  hierarchy?: { shown(): boolean; show(visible: boolean): void };
   private nextId = 1;
   private readonly progress = new Progress();
   private readonly banner = new Banner();
@@ -180,16 +182,17 @@ export class ThreeViewer {
         accessKey: "v",
         items: viewMenuItems({
           run: (action) => this.run(action),
-          panelShown: () => !this.panel.collapsed,
-          setPanelShown: (shown) => this.panel.setCollapsed(!shown),
+          panelShown: () => this.hierarchy?.shown() ?? !this.panel.collapsed,
+          setPanelShown: (shown) => this.hierarchy ? this.hierarchy.show(shown) : this.panel.setCollapsed(!shown),
           controls: this.tools.controls,
         }),
       },
     ], { focusAfter: () => focusCanvas(stage.canvas) });
-    root.append(this.menubar.root, this.panel.root, toolbar, this.progress.root, this.banner.root, bottom);
+    root.append(this.menubar.root, ...(generated ? [] : [this.panel.root, toolbar]), this.progress.root, this.banner.root, bottom);
     // Window-level for the viewer's lifetime: a window shows one 3D viewer and never unmounts it
     // (no dispose path); the menubar's document listener is likewise kept (Menubar.dispose exists).
     window.addEventListener("keydown", (e) => {
+      if (generated && (e.defaultPrevented || e.isComposing || (e.target as Element)?.matches?.("input,textarea,select,[contenteditable]"))) return;
       if (e.key === "Escape" && !e.defaultPrevented) {
         if (!this.menubar.close()) this.tools.escape();
         return;
@@ -360,10 +363,9 @@ export class ThreeViewer {
       if (old) this.stage.setObjectVisible(this.objects.get(old.id)!.group, old.root.visible);
       throw e;
     }
-    if (old) this.discard(old.id);
+    if (old) { this.beforeReplace?.(); this.discard(old.id); }
     this.model.files.push(file);
     this.objects.set(id, built);
-    this.panel.addFile(file);
     this.stage.updateBounds();
     this.tools.prebuild(built.group);
   }

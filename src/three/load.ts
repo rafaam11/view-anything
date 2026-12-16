@@ -162,5 +162,7 @@ export async function parseGltfBytes(data: ArrayBuffer, path?: string, signal?: 
     disposeObject(gltf.scene);
     throw abortError();
   }
+  const unit = gltf.parser.json.asset?.extras?.sculta_unit;
+  if (typeof unit === "string") gltf.scene.userData.scultaUnit = unit;
   return gltf.scene;
 }
