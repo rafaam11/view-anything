@@ -101,8 +101,8 @@ const viewer: Viewer = {
     const status = element("span", "sculta-status");
     status.setAttribute("role", "status");
     const edit = textButton("코드 편집"), setup = element("div", "sculta-setup");
-    const guide = textButton("설치 안내"), choose = textButton("CLI 지정…");
-    setup.append("3D 미리보기에는 Sculta CLI가 필요합니다.", guide, choose);
+    const guide = textButton("설치 안내"), choose = textButton("CLI 지정…"), retry = textButton("다시 시도");
+    setup.append("3D 미리보기에는 Sculta CLI가 필요합니다.", retry, guide, choose);
     setup.hidden = true;
     bar.append(edit, status);
     model.append(canvas);
@@ -183,16 +183,34 @@ const viewer: Viewer = {
       await platform.writeFileNew(target, new Uint8Array(data));
       toast(format.toUpperCase() + "로 내보냈습니다");
     });
-    const detect = async (pick: boolean) => {
-      const version = await invoke<string | null>("sculta_detect", { pick });
-      if (pick && !version) return;
-      installed = !!version;
-      setup.hidden = installed;
-      status.title = version ?? "";
+    const useCli = (version: string) => {
+      installed = true;
+      setup.hidden = true;
+      status.title = version;
       schedule();
       paint();
     };
-    const select = exclusive(() => detect(true));
+    const select = exclusive(async () => {
+      const version = await invoke<string | null>("sculta_detect", { pick: true, retry: false });
+      if (version) useCli(version);
+    });
+    async function prepare(force: boolean) {
+      if (installed || retry.disabled) return;
+      retry.disabled = true;
+      note = "Sculta CLI 확인 중 · 필요한 경우 자동 설치합니다";
+      refresh();
+      try {
+        const version = await invoke<string>("sculta_detect", { pick: false, retry: force });
+        if (!installed) useCli(version);
+      } catch (e) {
+        if (!installed) {
+          setup.hidden = false;
+          report(e);
+          paint();
+        }
+      } finally { retry.disabled = false; }
+    }
+    retry.onclick = () => void prepare(true);
     choose.onclick = select;
     guide.onclick = exclusive(() => platform.openExternal("https://github.com/wrong-nebula/sculta/releases/tag/v0.4.7"));
     refresh();
@@ -233,14 +251,14 @@ const viewer: Viewer = {
     });
     function schedule(delay = 0) {
       valid = false;
-      note = installed ? "모델 생성 중…" : "Sculta CLI를 찾을 수 없습니다";
+      if (installed) note = "모델 생성 중…";
       refresh();
       if (installed) preview.schedule(editor.value, delay);
     }
     function regenerate() {
       if (busy) return;
       if (installed) schedule();
-      else void detect(false).catch(report);
+      else void prepare(true);
     }
     editor.oninput = () => { paint(true); schedule(500); };
     window.addEventListener("keydown", e => {
@@ -254,7 +272,7 @@ const viewer: Viewer = {
     window.addEventListener("beforeunload", e => { if (!approved && (dirty() || busy)) e.preventDefault(); });
     registerUpdateGuard(() => busy || dirty(), value => { approved = value; });
     await platform.onCloseRequested(async () => !busy && (approved || !dirty() || await platform.confirmDiscard(DISCARD_CLOSE, "닫기")));
-    await detect(false).catch(e => { setup.hidden = false; report(e); paint(); });
+    void prepare(false);
     let checking = false;
     const check = async () => {
       checking = true;

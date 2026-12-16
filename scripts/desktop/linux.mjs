@@ -145,16 +145,20 @@ try{
     if(format==='deb')process.env.PATH=fixture.dir+path.delimiter+originalPath;
     await start(binary,model);
     process.env.PATH=originalPath;
+    const modelWidth=mm=>wait(`document.querySelector(".va3d-status")?.textContent.includes("${mm}.0 ×")`);
+    await modelWidth(120);
     if(format==='appimage'){
-      await wait('document.querySelector(".sculta-setup")?.hidden===false');
-      await click('CLI 지정…');
+      await wait('document.querySelector(".sculta-status").title.includes("/engines/sculta/0.4.7/sculta")');
+      await click('파일');await click('Sculta CLI 지정…');
       await until(()=>run('xdotool',['getactivewindow','getwindowname'],{stdio:'pipe'}).trim()==='sculta','GTK CLI picker');
       run('xdotool',['key','ctrl+l']);await delay(300);
       run('xdotool',['type','--delay','15',fixture.cli]);await delay(500);
       run('xdotool',['key','Return']);
+      await wait(`document.querySelector(".sculta-status").title.includes(${JSON.stringify(fixture.cli)})`);
+    }else{
+      assert((await js('return document.querySelector(".sculta-status").title')).includes(fixture.cli));
     }
-    const modelWidth=mm=>wait(`document.querySelector(".va3d-status")?.textContent.includes("${mm}.0 ×")`);
-    await modelWidth(120);await click('코드 편집');
+    await click('코드 편집');
     await wait('document.querySelector(".sculta textarea")?.readOnly===false');
     await js('const e=document.querySelector(".sculta textarea");e.value=arguments[0];e.dispatchEvent(new Event("input",{bubbles:true}));',edited);
     await modelWidth(150);await key('s',{ctrlKey:true});

@@ -58,7 +58,7 @@ https://github.com/user-attachments/assets/a1ab8e74-6d9b-43c4-acfb-16e3d72ae6b8
 | Office 문서 | `.docx` `.pptx` `.xlsx` | 읽기 전용 · Office 없이 페이지 · 슬라이드 · 시트 보기 · 확대 |
 | 한글 문서 | `.hwp` `.hwpx` | 한글 프로그램 없이 쪽 보기 · 확대 · 텍스트 선택 · 복사, 편집 · 저장(원본 백업 · 초안 복구) |
 | 3D | `.step` `.stp` `.iges` `.igs` `.stl` `.obj` `.ply` `.gltf` `.glb` | 장면에 추가 · 표시 모드 · 단면 · 치수 · HTML로 내보내기 |
-| Sculta | `.sculta` | 코드 편집 · 자동 미리보기 · GLB/STL/STEP 내보내기 (별도 CLI) |
+| Sculta | `.sculta` | 코드 편집 · 자동 미리보기 · GLB/STL/STEP 내보내기 · x64 CLI 자동 설치 |
 | 포인트클라우드 | `.pcd` `.ply` `.las` `.laz` | 색 · 점 조회 · 선택 · Voxel/SOR/반경 필터 · ICP 정합 · 다른 이름 저장 |
 
 확장자가 없거나 등록되지 않은 형식은 `Ctrl+Shift+O`의 **텍스트로 열기**로 엽니다. 일반 열기에서 미등록 형식을 고르거나 파일을 열 수 없을 때도 **이 파일을 텍스트로 열기** 버튼을 제공합니다.
@@ -161,7 +161,11 @@ STEP · IGES · STL · OBJ · PLY · glTF · GLB를 엽니다. 파싱 · 엣지 
 
 ### Sculta 모델링
 
-[Sculta v0.4.7](https://github.com/wrong-nebula/sculta/releases/tag/v0.4.7)의 운영체제에 맞는 CLI 압축 파일을 풀고 [예제](examples/bracket.sculta)를 엽니다. **파일 → Sculta CLI 지정…**에서 신뢰할 수 있는 `sculta.exe`(Linux는 `sculta`)를 선택하세요. 지정한 경로, 표준 설치 폴더, PATH 순으로 탐색합니다. CLI는 앱에 포함되지 않으며 설치 전에도 코드를 편집할 수 있습니다.
+Windows·Linux x64에서 앱을 시작하면 Sculta 파일을 열지 않아도 CLI를 확인합니다. 직접 지정한 경로, 표준 설치 폴더, PATH 순으로 찾으며 기존 설치본은 그대로 사용합니다. 없으면 GitHub에서 [Sculta v0.4.7](https://github.com/wrong-nebula/sculta/releases/tag/v0.4.7)을 백그라운드로 내려받아 압축 파일과 실행 파일의 SHA-256을 확인합니다. 모델 코드는 로컬에서 처리합니다.
+
+앱이 관리하는 CLI는 앱 로컬 데이터 폴더의 `engines/sculta/0.4.7`에 저장합니다. 앱 업데이트로 지정 버전이 바뀌면 다음 실행 때 새 버전을 준비합니다. PATH는 변경하지 않습니다. 설치 후에는 오프라인에서도 [브래킷 예제](examples/bracket.sculta)를 열 수 있습니다.
+
+설치에 실패해도 코드 편집은 가능합니다. 연결이 복구되면 F5로 재시도하거나 **파일 → Sculta CLI 지정…**에서 신뢰할 수 있는 `sculta.exe`(Linux는 `sculta`)를 선택하세요.
 
 - **코드 편집**으로 분할 화면을 열고 구분선을 끌어 폭을 조절합니다. 입력을 멈추면 0.5초 뒤 미리보기를 갱신합니다. F5는 다시 생성, Ctrl+S는 코드 저장입니다.
 - 외부 AI가 파일을 수정하면 자동으로 다시 읽습니다. 미저장 편집이 있으면 덮어쓰지 않습니다. 충돌 시 **다른 이름으로 저장**으로 편집본을 보관하고 **다시 읽기**로 외부 변경을 확인하세요.

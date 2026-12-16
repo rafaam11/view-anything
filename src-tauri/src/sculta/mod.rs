@@ -1,3 +1,4 @@
+pub mod install;
 use std::{
     collections::HashMap,
     env,
@@ -136,12 +137,12 @@ fn run(
 }
 
 #[tauri::command]
-pub async fn sculta_detect(window: WebviewWindow, pick: bool) -> Result<Option<String>, String> {
-    let config = window
-        .path()
-        .app_config_dir()
-        .map_err(err)?
-        .join("sculta-path");
+pub async fn sculta_detect(
+    window: WebviewWindow,
+    pick: bool,
+    retry: bool,
+) -> Result<Option<String>, String> {
+    let paths = install::Paths::new(window.app_handle())?;
     tauri::async_runtime::spawn_blocking(move || {
         let path = if pick {
             let Some(file) = window.dialog().file().set_title(EXE).blocking_pick_file() else {
@@ -152,10 +153,8 @@ pub async fn sculta_detect(window: WebviewWindow, pick: bool) -> Result<Option<S
                 return Err(format!("{EXE} 파일을 선택하세요."));
             }
             path
-        } else if let Some(path) = find(&config) {
-            path
         } else {
-            return Ok(None);
+            paths.prepare(retry)?
         };
         let dir = tempfile::tempdir().map_err(err)?;
         let version = run(&path, &["--version"], dir.path(), "", 3, &|| false)?;
@@ -163,6 +162,7 @@ pub async fn sculta_detect(window: WebviewWindow, pick: bool) -> Result<Option<S
             return Err("Sculta 실행 파일을 확인하세요.".into());
         }
         if pick {
+            let config = paths.config;
             fs::create_dir_all(config.parent().unwrap()).map_err(err)?;
             fs::write(config, path.to_str().ok_or("경로 인코딩 오류")?).map_err(err)?;
         }
@@ -243,11 +243,7 @@ async fn execute(
     format: String,
     revision: Option<u64>,
 ) -> Result<Response, String> {
-    let config = window
-        .path()
-        .app_config_dir()
-        .map_err(err)?
-        .join("sculta-path");
+    let paths = install::Paths::new(window.app_handle())?;
     let queue = window.state::<Jobs>().queue(window.label());
     if let Some(id) = revision {
         queue.revision.fetch_max(id, Ordering::SeqCst);
@@ -261,7 +257,7 @@ async fn execute(
         if cancel() {
             return Err("작업 취소".into());
         }
-        let path = find(&config).ok_or("Sculta CLI를 찾을 수 없습니다.")?;
+        let path = paths.existing().ok_or("Sculta CLI를 찾을 수 없습니다.")?;
         generate(
             &path,
             &code,

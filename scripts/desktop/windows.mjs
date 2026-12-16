@@ -59,10 +59,13 @@ try {
     const opened=context.waitForEvent('page');
     ps('open',['-File',file,'-Class',association.name]);
     const p=watch(await opened);
-    await p.locator('.sculta-setup button').last().click();
-    ps('chooser',['-File',fixture.cli]);
     const width=mm=>p.locator('.va3d-status').filter({hasText:mm+'.0 ×'}).waitFor();
     await width(120);
+    assert((await p.locator('.sculta-status').getAttribute('title')).replaceAll('\\','/').endsWith('/engines/sculta/0.4.7/sculta.exe'));
+    await p.locator('.va3d-menu-title').first().click();
+    await p.locator('.va3d-menu-item').filter({hasText:'Sculta CLI 지정…'}).click();
+    ps('chooser',['-File',fixture.cli]);
+    await p.waitForFunction(cli=>document.querySelector('.sculta-status').title.includes(cli),fixture.cli);
     await p.locator('.sculta-bar button').click();
     const editor=p.locator('.sculta textarea'), edited=fixture.source.replace('120,','150,');
     await editor.fill(edited);await width(150);await editor.press('Control+s');
@@ -77,7 +80,7 @@ try {
     });
     fs.writeFileSync(file,fixture.source);
     await width(120);
-    results.push('Sculta Open With, native CLI selection, edit/save, native GLB/STL/STEP exports and external reload');
+    results.push('Sculta Open With, automatic install, native CLI selection, edit/save, native GLB/STL/STEP exports and external reload');
   }
   // HWP edit mode: keys typed into the studio frame, Ctrl+S over the file with one backup, 편집 끝내기, and the text in a reopened window.
   // The fixture goes back as it was however the block ends.

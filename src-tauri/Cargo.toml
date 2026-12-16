@@ -18,6 +18,9 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "system-proxy"] }
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
+sha2 = "0.10"
 tempfile = "3"
 tauri = { version = "2", features = ["protocol-asset", "image-png"] }
 tauri-plugin-opener = "2"
@@ -36,9 +39,12 @@ nalgebra = "0.33"
 las = { version = "0.9.6", features = ["laz"] }
 
 [target.'cfg(windows)'.dependencies]
+zip = { version = "4", default-features = false, features = ["deflate"] }
 windows-sys = { version = "0.61", features = ["Win32_UI_Input_KeyboardAndMouse", "Win32_Storage_FileSystem"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+tar = "0.4"
+flate2 = "1"
 libc = "0.2"
 
 [patch.crates-io]

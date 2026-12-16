@@ -453,6 +453,7 @@ pub fn run() {
             // Relative to where the command ran, like the single-instance path above.
             let cwd = std::env::current_dir().unwrap_or_default();
             create_window_mode(app.handle(), launch.path.map(|p| absolute(p, &cwd)), launch.text)?;
+            sculta::install::start(app.handle());
             // Month-old hwp backups go off the start-up path.
             if let Ok(root) = hwp_backup::backup_root(app.handle()) {
                 std::thread::spawn(move || {
