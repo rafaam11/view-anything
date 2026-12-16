@@ -73,12 +73,24 @@ switch ($Action) {
       } | Select-Object -First 1
     } until ($dialog -or [DateTime]::UtcNow -gt $until)
     if (!$dialog) { throw 'Sculta native file chooser not found' }
-    $children = $dialog.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)
+    # Shell controls appear asynchronously. The File name combo or its edit child
+    # can expose the value pattern depending on the shell version.
+    do {
+      Start-Sleep -Milliseconds 250
+      $children = $dialog.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)
+      $ok = $children | Where-Object { $_.Current.AutomationId -eq '1' -and $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button } | Select-Object -First 1
+      $edit = $children | Where-Object {
+        ($_.Current.Name -like 'File name*' -or $_.Current.AutomationId -in '1001','1148','FileNameControlHost') -and
+        $_.GetCurrentPropertyValue([System.Windows.Automation.AutomationElement]::IsValuePatternAvailableProperty)
+      } | Select-Object -First 1
+    } until (($ok -and (!$File -or $edit)) -or [DateTime]::UtcNow -gt $until)
+    if (!$ok -or ($File -and !$edit)) {
+      $children | ForEach-Object { Write-Host "$($_.Current.AutomationId) $($_.Current.ClassName) $($_.Current.Name)" }
+      throw 'Sculta chooser controls not found'
+    }
     if ($File) {
-      $edit = $children | Where-Object { $_.Current.AutomationId -eq '1001' -and $_.Current.ClassName -eq 'Edit' } | Select-Object -First 1
       $edit.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($File)
     }
-    $ok = $children | Where-Object { $_.Current.AutomationId -eq '1' -and $_.Current.ClassName -eq 'Button' } | Select-Object -First 1
     $ok.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
   }
   'snapshot' {
