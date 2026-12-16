@@ -68,19 +68,22 @@ switch ($Action) {
       $windows = $rootElement.FindAll([System.Windows.Automation.TreeScope]::Children,[System.Windows.Automation.Condition]::TrueCondition)
       $dialog = $windows | Where-Object {
         $_.Current.ClassName -eq '#32770' -and
-        (Get-Process -Id $_.Current.ProcessId -ErrorAction SilentlyContinue).Path -eq $exe -and
-        $_.Current.Name -like $(if ($File) {'sculta.exe*'} else {'GLB*'})
+        (Get-Process -Id $_.Current.ProcessId -ErrorAction SilentlyContinue).Path -eq $exe
       } | Select-Object -First 1
     } until ($dialog -or [DateTime]::UtcNow -gt $until)
-    if (!$dialog) { throw 'Sculta native file chooser not found' }
+    if (!$dialog) {
+      $windows | ForEach-Object { Write-Host "$($_.Current.ClassName) $($_.Current.Name)" }
+      throw 'Sculta native file chooser not found'
+    }
+    Write-Host "Native file dialog: $($dialog.Current.Name)"
     # Windows Server 2022 exposes the filename Edit as 1148 and the address toolbar as 1001.
     do {
       Start-Sleep -Milliseconds 250
       $children = $dialog.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)
       $ok = $children | Where-Object { $_.Current.AutomationId -eq '1' -and $_.Current.ClassName -eq 'Button' } | Select-Object -First 1
       $edit = $children | Where-Object { $_.Current.AutomationId -eq '1148' -and $_.Current.ClassName -eq 'Edit' } | Select-Object -First 1
-    } until (($ok -and (!$File -or $edit)) -or [DateTime]::UtcNow -gt $until)
-    if (!$ok -or ($File -and !$edit)) {
+    } until (($ok -and $edit) -or [DateTime]::UtcNow -gt $until)
+    if (!$ok -or !$edit) {
       $children | ForEach-Object { Write-Host "$($_.Current.AutomationId) $($_.Current.ClassName) $($_.Current.Name)" }
       throw 'Sculta chooser controls not found'
     }
