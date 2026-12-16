@@ -1,5 +1,5 @@
 param(
-  [Parameter(Mandatory)][ValidateSet('install','snapshot','change-associations','associations','executables','run-script','open','uninstall','stop','probe')][string]$Action,
+  [Parameter(Mandatory)][ValidateSet('install','snapshot','change-associations','associations','executables','run-script','open','uninstall','stop','probe','chooser')][string]$Action,
   [Parameter(Mandatory)][string]$Root,
   [string]$Installer,
   [string]$File,
@@ -59,6 +59,28 @@ function AssociationState {
   return $result
 }
 switch ($Action) {
+  'chooser' {
+    Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+    $rootElement = [System.Windows.Automation.AutomationElement]::RootElement
+    $until = [DateTime]::UtcNow.AddSeconds(25)
+    do {
+      Start-Sleep -Milliseconds 250
+      $windows = $rootElement.FindAll([System.Windows.Automation.TreeScope]::Children,[System.Windows.Automation.Condition]::TrueCondition)
+      $dialog = $windows | Where-Object {
+        $_.Current.ClassName -eq '#32770' -and
+        (Get-Process -Id $_.Current.ProcessId -ErrorAction SilentlyContinue).Path -eq $exe -and
+        $_.Current.Name -like $(if ($File) {'sculta.exe*'} else {'GLB*'})
+      } | Select-Object -First 1
+    } until ($dialog -or [DateTime]::UtcNow -gt $until)
+    if (!$dialog) { throw 'Sculta native file chooser not found' }
+    $children = $dialog.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)
+    if ($File) {
+      $edit = $children | Where-Object { $_.Current.AutomationId -eq '1001' -and $_.Current.ClassName -eq 'Edit' } | Select-Object -First 1
+      $edit.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($File)
+    }
+    $ok = $children | Where-Object { $_.Current.AutomationId -eq '1' -and $_.Current.ClassName -eq 'Button' } | Select-Object -First 1
+    $ok.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+  }
   'snapshot' {
     $state = AssociationState
     $state | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $testRoot 'registry-before.json') -Encoding UTF8

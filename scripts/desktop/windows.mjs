@@ -5,6 +5,7 @@ import http from 'node:http';
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { chromium } from 'playwright';
+import { modelFile, scultaFixture, verifyGlb } from './sculta.mjs';
 import { isolated, fixtures, until, delay, run, repo } from './common.mjs';
 const root = isolated(), evidence = path.join(root,'evidence'); fs.mkdirSync(evidence,{recursive:true});
 const ps = (action, extra=[], options={}) => run('powershell.exe',['-NoProfile','-File',path.join(repo,'scripts/desktop/windows.ps1'),'-Action',action,'-Root',root,...extra],options);
@@ -52,6 +53,29 @@ try {
     await p.screenshot({path:path.join(evidence,`installed-${ext}.png`)});
   }
   results.push('ShellExecuteEx registered Open With for spaced/Korean TXT, PNG, PDF, PCD, DOCX and HWPX');
+  {
+    const fixture=scultaFixture(), file=modelFile(fixture,'bracket');
+    const association=config.bundle.fileAssociations.find(a=>a.ext.includes('sculta'));
+    const opened=context.waitForEvent('page');
+    ps('open',['-File',file,'-Class',association.name]);
+    const p=watch(await opened);
+    await p.locator('.sculta-setup button').last().click();
+    ps('chooser',['-File',fixture.cli]);
+    const width=mm=>p.locator('.va3d-status').filter({hasText:mm+'.0 ×'}).waitFor();
+    await width(120);
+    await p.locator('.sculta-bar button').click();
+    const editor=p.locator('.sculta textarea'), edited=fixture.source.replace('120,','150,');
+    await editor.fill(edited);await width(150);await editor.press('Control+s');
+    await until(()=>fs.readFileSync(file,'utf8')===edited,'Sculta Ctrl+S');
+    await p.screenshot({path:path.join(evidence,'sculta-edit.png')});
+    await p.getByText('파일',{exact:true}).first().click();
+    await p.getByText('GLB로 내보내기…',{exact:true}).click();
+    ps('chooser');
+    await verifyGlb(file);
+    fs.writeFileSync(file,fixture.source);
+    await width(120);
+    results.push('Sculta Open With, native CLI selection, edit/save, native GLB export and external reload');
+  }
   // HWP edit mode: keys typed into the studio frame, Ctrl+S over the file with one backup, 편집 끝내기, and the text in a reopened window.
   // The fixture goes back as it was however the block ends.
   try{

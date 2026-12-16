@@ -4,6 +4,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { isolated, fixtures, until, delay, run } from './common.mjs';
+import { modelFile, scultaFixture, verifyGlb } from './sculta.mjs';
 const root=isolated(),evidence=path.join(root,'evidence');fs.mkdirSync(evidence,{recursive:true});
 const files=fixtures(root),original=fs.readFileSync(files.txt),hwpxOriginal=fs.readFileSync(files.hwpx),packages=path.join(root,'packages/0.0.2'),entries=fs.readdirSync(packages),deb=path.join(packages,entries.find(n=>n.endsWith('.deb'))),appimage=path.join(packages,entries.find(n=>n.endsWith('.AppImage')));
 const name=run('dpkg-deb',['--field',deb,'Package'],{stdio:'pipe'}).trim(),results=[],errors=[],hwp={};
@@ -20,6 +21,16 @@ const key=(key,extras={})=>js('const k=arguments[0],code=/^[a-z]$/i.test(k)?"Key
 // WebKitWebDriver screenshots can stall on a modal/accelerated WebView. Capture
 // the actual isolated X11 desktop, including GTK dialogs, without that RPC.
 const screenshot=async label=>{run('scrot',['-o',path.join(evidence,label+'.png')]);};
+async function acceptSave(label,title){
+  await delay(1500);await screenshot(`${label}-native-save`);
+  const chooser=run('xdotool',['getactivewindow'],{stdio:'pipe'}).trim();
+  assert(run('xdotool',['getwindowname',chooser],{stdio:'pipe'}).includes(title),'Native '+title+' save window must be active');
+  run('xdotool',['windowfocus','--sync',chooser]);
+  // Keep the real chooser's default source folder and filename. Click its
+  // bottom-right Save button instead of treating Ctrl+L as a filename editor.
+  const geometry=Object.fromEntries(run('xdotool',['getwindowgeometry','--shell',chooser],{stdio:'pipe'}).trim().split('\n').map(line=>line.split('=')));
+  run('xdotool',['mousemove','--window',chooser,String(Number(geometry.WIDTH)-50),String(Number(geometry.HEIGHT)-28),'click','1']);
+}
 async function start(binary,file){
   // AppImage's extraction launcher can outlive a WebDriver session. Give every
   // file its own owned process group, including WebKitWebDriver and the launcher.
@@ -59,6 +70,8 @@ const countFiles=dir=>fs.readdirSync(dir,{recursive:true}).filter(n=>fs.statSync
 try{
   wm=spawn('openbox',[],{stdio:'ignore'});await delay(500);
   run('sudo',['dpkg','-i',deb]);const installed=run('dpkg',['-L',name],{stdio:'pipe'}).split('\n').find(p=>p.startsWith('/usr/bin/')&&fs.existsSync(p)&&fs.statSync(p).isFile());assert(installed);
+  const fixture=scultaFixture();
+  process.env.PATH=fixture.dir+path.delimiter+process.env.PATH;
   for(const [format,binary] of [['deb',installed],['appimage',appimage]]){
     if(format==='appimage')fs.chmodSync(binary,0o755);await start(binary,files.txt);await wait('document.querySelector(".text-source")?.value.includes("원문 보존")');
     await click('편집');await wait('document.querySelector(".text-source")?.readOnly === false');
@@ -128,18 +141,24 @@ try{
     await wait(`${draft}==null`);await collect();await stop();
     results.push(`${format}: an HWP draft survives a restart as a read-view banner, and 버리기 drops it`);
     }finally{fs.writeFileSync(files.hwpx,hwpxOriginal);}
+    const model=modelFile(fixture,format),edited=fixture.source.replace('120,','150,');
+    await start(binary,model);
+    const modelWidth=mm=>wait(`document.querySelector(".va3d-status")?.textContent.includes("${mm}.0 ×")`);
+    await modelWidth(120);await click('코드 편집');
+    await wait('document.querySelector(".sculta textarea")?.readOnly===false');
+    await js('const e=document.querySelector(".sculta textarea");e.value=arguments[0];e.dispatchEvent(new Event("input",{bubbles:true}));',edited);
+    await modelWidth(150);await key('s',{ctrlKey:true});
+    await until(()=>fs.readFileSync(model,'utf8')===edited,'Sculta Ctrl+S');
+    await screenshot(`${format}-sculta-edit`);
+    await click('파일');await click('GLB로 내보내기…');
+    await acceptSave(format+'-sculta','GLB');await verifyGlb(model);
+    fs.writeFileSync(model,fixture.source);await modelWidth(120);await collect();await stop();
+    results.push(`${format}: Sculta PATH discovery, edit/save, native GLB export and external reload`);
     await start(binary,files.pcd);await wait('document.querySelector(".va3d-status")?.textContent.includes("점 8")');await screenshot(`${format}-cloud`);await collect();await stop();results.push(`${format}: native PCD load and GPU canvas`);
     await start(binary,files.stl);await wait('document.querySelector(".va3d-status")?.textContent.includes("삼각형")');await screenshot(`${format}-mesh`);await collect();
     // Export through the real GTK file chooser in this isolated Xvfb desktop.
     const out=files.stl.replace(/\.stl$/,'.html');fs.rmSync(out,{force:true});await key('E',{ctrlKey:true,shiftKey:true});
-    await delay(1500);await screenshot(`${format}-native-save`);
-    const chooser=run('xdotool',['getactivewindow'],{stdio:'pipe'}).trim();
-    assert(run('xdotool',['getwindowname',chooser],{stdio:'pipe'}).includes('HTML'),'Native HTML save window must be active');
-    run('xdotool',['windowfocus','--sync',chooser]);
-    // Keep the real chooser's default source folder and cube.html name. Click its
-    // bottom-right Save button instead of treating Ctrl+L as a filename editor.
-    const geometry=Object.fromEntries(run('xdotool',['getwindowgeometry','--shell',chooser],{stdio:'pipe'}).trim().split('\n').map(line=>line.split('=')));
-    run('xdotool',['mousemove','--window',chooser,String(Number(geometry.WIDTH)-50),String(Number(geometry.HEIGHT)-28),'click','1']);
+    await acceptSave(format,'HTML');
     await until(()=>fs.existsSync(out),'native GTK export save',60000);
     await cmd('/url',{url:pathToFileURL(out).href});await wait('document.querySelector(".va3d-status")?.textContent.includes("전체")');await key('1');await delay(100);await screenshot(`${format}-offline-html`);results.push(`${format}: native save dialog and exported HTML canvas`);await stop();
   }
