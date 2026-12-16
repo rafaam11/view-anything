@@ -68,8 +68,10 @@ try {
     await editor.fill(edited);await width(150);await editor.press('Control+s');
     await until(()=>fs.readFileSync(file,'utf8')===edited,'Sculta Ctrl+S');
     await p.screenshot({path:path.join(evidence,'sculta-edit.png')});
-    await p.getByText('파일',{exact:true}).first().click();
-    await p.getByText('GLB로 내보내기…',{exact:true}).click();
+    await p.waitForFunction(()=>!document.querySelector('.sculta textarea').readOnly);
+    await p.locator('.va3d-menu-title').first().click();
+    await p.locator('.va3d-menu-item').filter({hasText:'GLB로 내보내기…'}).click();
+    await p.waitForFunction(()=>document.querySelector('.sculta textarea').readOnly);
     ps('chooser');
     await verifyGlb(file);
     fs.writeFileSync(file,fixture.source);

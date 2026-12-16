@@ -61,18 +61,34 @@ function AssociationState {
 switch ($Action) {
   'chooser' {
     Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
-    $rootElement = [System.Windows.Automation.AutomationElement]::RootElement
+    # A save dialog owned by a Tauri window can be nested below it in UI Automation.
+    # Enumerate top-level HWNDs, including owned windows, then enter the dialog's UIA subtree.
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class DialogWindow {
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+  public static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, IntPtr title);
+  [DllImport("user32.dll")]
+  public static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+  [DllImport("user32.dll")]
+  public static extern bool IsWindowVisible(IntPtr hwnd);
+}
+'@
     $until = [DateTime]::UtcNow.AddSeconds(25)
     do {
       Start-Sleep -Milliseconds 250
-      $windows = $rootElement.FindAll([System.Windows.Automation.TreeScope]::Children,[System.Windows.Automation.Condition]::TrueCondition)
-      $dialog = $windows | Where-Object {
-        $_.Current.ClassName -eq '#32770' -and
-        (Get-Process -Id $_.Current.ProcessId -ErrorAction SilentlyContinue).Path -eq $exe
-      } | Select-Object -First 1
+      $hwnd = [IntPtr]::Zero
+      while (($hwnd = [DialogWindow]::FindWindowEx([IntPtr]::Zero,$hwnd,'#32770',[IntPtr]::Zero)) -ne [IntPtr]::Zero) {
+        [uint32]$ownerId = 0
+        [void][DialogWindow]::GetWindowThreadProcessId($hwnd,[ref]$ownerId)
+        if ([DialogWindow]::IsWindowVisible($hwnd) -and (Get-Process -Id $ownerId -ErrorAction SilentlyContinue).Path -eq $exe) {
+          $dialog = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
+          break
+        }
+      }
     } until ($dialog -or [DateTime]::UtcNow -gt $until)
     if (!$dialog) {
-      $windows | ForEach-Object { Write-Host "$($_.Current.ClassName) $($_.Current.Name)" }
       throw 'Sculta native file chooser not found'
     }
     Write-Host "Native file dialog: $($dialog.Current.Name)"
