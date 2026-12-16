@@ -28,10 +28,42 @@ export function modelFile(fixture, label) {
   return file;
 }
 
-export async function verifyGlb(file) {
-  const out = file.replace(/\.sculta$/, '.glb');
-  await until(() => fs.existsSync(out), 'Sculta native GLB export');
+export async function verifyExports(file, save) {
+  for (const ext of ['glb', 'stl', 'step']) {
+    const out = file.replace(/\.sculta$/, '.' + ext);
+    assert(!fs.existsSync(out), 'Export needs a fresh destination');
+    await save(ext.toUpperCase());
+    await until(() => fs.existsSync(out), 'Sculta native ' + ext + ' export');
+    verifyModel(out, ext);
+  }
+}
+
+function verifyModel(out, ext) {
   const data = fs.readFileSync(out);
+  if (ext === 'stl') {
+    const count = data.readUInt32LE(80);
+    assert.equal(data.length, 84 + count * 50);
+    let min = Infinity, max = -Infinity;
+    for (let i = 0; i < count; i++) {
+      for (const offset of [12, 24, 36]) {
+        const x = data.readFloatLE(84 + i * 50 + offset);
+        min = Math.min(min, x);
+        max = Math.max(max, x);
+      }
+    }
+    assert.deepEqual([min, max], [-75, 75]);
+    return;
+  }
+  if (ext === 'step') {
+    const step = data.toString('ascii');
+    assert.match(step, /^ISO-10303-21;/);
+    assert.match(step, /END-ISO-10303-21;\s*$/);
+    assert(step.includes('SI_UNIT(.MILLI.,.METRE.)'));
+    for (const part of ['base', 'support']) assert(step.includes("MANIFOLD_SOLID_BREP('" + part + "',"));
+    const xs = Array.from(step.matchAll(/CARTESIAN_POINT\('',\(([^,]+),/g), m => Number(m[1]));
+    assert.deepEqual([Math.min(...xs), Math.max(...xs)], [-75, 75]);
+    return;
+  }
   assert.equal(data.toString('ascii', 0, 4), 'glTF');
   assert.equal(data.readUInt32LE(8), data.length);
   const gltf = JSON.parse(data.toString('utf8', 20, 20 + data.readUInt32LE(12)));

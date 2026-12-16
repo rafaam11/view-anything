@@ -5,7 +5,7 @@ import http from 'node:http';
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { chromium } from 'playwright';
-import { modelFile, scultaFixture, verifyGlb } from './sculta.mjs';
+import { modelFile, scultaFixture, verifyExports } from './sculta.mjs';
 import { isolated, fixtures, until, delay, run, repo } from './common.mjs';
 const root = isolated(), evidence = path.join(root,'evidence'); fs.mkdirSync(evidence,{recursive:true});
 const ps = (action, extra=[], options={}) => run('powershell.exe',['-NoProfile','-File',path.join(repo,'scripts/desktop/windows.ps1'),'-Action',action,'-Root',root,...extra],options);
@@ -68,15 +68,16 @@ try {
     await editor.fill(edited);await width(150);await editor.press('Control+s');
     await until(()=>fs.readFileSync(file,'utf8')===edited,'Sculta Ctrl+S');
     await p.screenshot({path:path.join(evidence,'sculta-edit.png')});
-    await p.waitForFunction(()=>!document.querySelector('.sculta textarea').readOnly);
-    await p.locator('.va3d-menu-title').first().click();
-    await p.locator('.va3d-menu-item').filter({hasText:'GLB로 내보내기…'}).click();
-    await p.waitForFunction(()=>document.querySelector('.sculta textarea').readOnly);
-    ps('chooser');
-    await verifyGlb(file);
+    await verifyExports(file,async ext=>{
+      await p.waitForFunction(()=>!document.querySelector('.sculta textarea').readOnly);
+      await p.locator('.va3d-menu-title').first().click();
+      await p.locator('.va3d-menu-item').filter({hasText:ext+'로 내보내기…'}).click();
+      await p.waitForFunction(()=>document.querySelector('.sculta textarea').readOnly);
+      ps('chooser');
+    });
     fs.writeFileSync(file,fixture.source);
     await width(120);
-    results.push('Sculta Open With, native CLI selection, edit/save, native GLB export and external reload');
+    results.push('Sculta Open With, native CLI selection, edit/save, native GLB/STL/STEP exports and external reload');
   }
   // HWP edit mode: keys typed into the studio frame, Ctrl+S over the file with one backup, 편집 끝내기, and the text in a reopened window.
   // The fixture goes back as it was however the block ends.

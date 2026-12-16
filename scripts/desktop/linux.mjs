@@ -4,7 +4,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { isolated, fixtures, until, delay, run } from './common.mjs';
-import { modelFile, scultaFixture, verifyGlb } from './sculta.mjs';
+import { modelFile, scultaFixture, verifyExports } from './sculta.mjs';
 const root=isolated(),evidence=path.join(root,'evidence');fs.mkdirSync(evidence,{recursive:true});
 const files=fixtures(root),original=fs.readFileSync(files.txt),hwpxOriginal=fs.readFileSync(files.hwpx),packages=path.join(root,'packages/0.0.2'),entries=fs.readdirSync(packages),deb=path.join(packages,entries.find(n=>n.endsWith('.deb'))),appimage=path.join(packages,entries.find(n=>n.endsWith('.AppImage')));
 const name=run('dpkg-deb',['--field',deb,'Package'],{stdio:'pipe'}).trim(),results=[],errors=[],hwp={};
@@ -71,7 +71,7 @@ try{
   wm=spawn('openbox',[],{stdio:'ignore'});await delay(500);
   run('sudo',['dpkg','-i',deb]);const installed=run('dpkg',['-L',name],{stdio:'pipe'}).split('\n').find(p=>p.startsWith('/usr/bin/')&&fs.existsSync(p)&&fs.statSync(p).isFile());assert(installed);
   const fixture=scultaFixture();
-  process.env.PATH=fixture.dir+path.delimiter+process.env.PATH;
+  const originalPath=process.env.PATH;
   for(const [format,binary] of [['deb',installed],['appimage',appimage]]){
     if(format==='appimage')fs.chmodSync(binary,0o755);await start(binary,files.txt);await wait('document.querySelector(".text-source")?.value.includes("원문 보존")');
     await click('편집');await wait('document.querySelector(".text-source")?.readOnly === false');
@@ -142,7 +142,17 @@ try{
     results.push(`${format}: an HWP draft survives a restart as a read-view banner, and 버리기 drops it`);
     }finally{fs.writeFileSync(files.hwpx,hwpxOriginal);}
     const model=modelFile(fixture,format),edited=fixture.source.replace('120,','150,');
+    if(format==='deb')process.env.PATH=fixture.dir+path.delimiter+originalPath;
     await start(binary,model);
+    process.env.PATH=originalPath;
+    if(format==='appimage'){
+      await wait('document.querySelector(".sculta-setup")?.hidden===false');
+      await click('CLI 지정…');
+      await until(()=>run('xdotool',['getactivewindow','getwindowname'],{stdio:'pipe'}).trim()==='sculta','GTK CLI picker');
+      run('xdotool',['key','ctrl+l']);await delay(300);
+      run('xdotool',['type','--delay','15',fixture.cli]);await delay(500);
+      run('xdotool',['key','Return']);
+    }
     const modelWidth=mm=>wait(`document.querySelector(".va3d-status")?.textContent.includes("${mm}.0 ×")`);
     await modelWidth(120);await click('코드 편집');
     await wait('document.querySelector(".sculta textarea")?.readOnly===false');
@@ -150,10 +160,13 @@ try{
     await modelWidth(150);await key('s',{ctrlKey:true});
     await until(()=>fs.readFileSync(model,'utf8')===edited,'Sculta Ctrl+S');
     await screenshot(`${format}-sculta-edit`);
-    await click('파일');await click('GLB로 내보내기…');
-    await acceptSave(format+'-sculta','GLB');await verifyGlb(model);
+    await verifyExports(model,async ext=>{
+      await wait('document.querySelector(".sculta textarea")?.readOnly===false');
+      await click('파일');await click(ext+'로 내보내기…');
+      await acceptSave(format+'-sculta-'+ext,ext);
+    });
     fs.writeFileSync(model,fixture.source);await modelWidth(120);await collect();await stop();
-    results.push(`${format}: Sculta PATH discovery, edit/save, native GLB export and external reload`);
+    results.push(`${format}: Sculta ${format==='deb'?'PATH discovery':'native CLI selection'}, edit/save, native GLB/STL/STEP exports and external reload`);
     await start(binary,files.pcd);await wait('document.querySelector(".va3d-status")?.textContent.includes("점 8")');await screenshot(`${format}-cloud`);await collect();await stop();results.push(`${format}: native PCD load and GPU canvas`);
     await start(binary,files.stl);await wait('document.querySelector(".va3d-status")?.textContent.includes("삼각형")');await screenshot(`${format}-mesh`);await collect();
     // Export through the real GTK file chooser in this isolated Xvfb desktop.
