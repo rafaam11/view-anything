@@ -73,25 +73,29 @@ switch ($Action) {
       } | Select-Object -First 1
     } until ($dialog -or [DateTime]::UtcNow -gt $until)
     if (!$dialog) { throw 'Sculta native file chooser not found' }
-    # Shell controls appear asynchronously. The File name combo or its edit child
-    # can expose the value pattern depending on the shell version.
+    # Windows Server 2022 exposes the filename Edit as 1148 and the address toolbar as 1001.
     do {
       Start-Sleep -Milliseconds 250
       $children = $dialog.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)
-      $ok = $children | Where-Object { $_.Current.AutomationId -eq '1' -and $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button } | Select-Object -First 1
-      $edit = $children | Where-Object {
-        ($_.Current.Name -like 'File name*' -or $_.Current.AutomationId -in '1001','1148','FileNameControlHost') -and
-        $_.GetCurrentPropertyValue([System.Windows.Automation.AutomationElement]::IsValuePatternAvailableProperty)
-      } | Select-Object -First 1
+      $ok = $children | Where-Object { $_.Current.AutomationId -eq '1' -and $_.Current.ClassName -eq 'Button' } | Select-Object -First 1
+      $edit = $children | Where-Object { $_.Current.AutomationId -eq '1148' -and $_.Current.ClassName -eq 'Edit' } | Select-Object -First 1
     } until (($ok -and (!$File -or $edit)) -or [DateTime]::UtcNow -gt $until)
     if (!$ok -or ($File -and !$edit)) {
       $children | ForEach-Object { Write-Host "$($_.Current.AutomationId) $($_.Current.ClassName) $($_.Current.Name)" }
       throw 'Sculta chooser controls not found'
     }
-    if ($File) {
-      $edit.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($File)
-    }
-    $ok.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class Chooser {
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+  public static extern IntPtr SendMessage(IntPtr hwnd, uint msg, IntPtr wp, string text);
+  [DllImport("user32.dll")]
+  public static extern bool PostMessage(IntPtr hwnd, uint msg, IntPtr wp, IntPtr lp);
+}
+'@
+    if ($File -and [Chooser]::SendMessage($edit.Current.NativeWindowHandle,0x000C,[IntPtr]::Zero,$File) -eq [IntPtr]::Zero) { throw 'WM_SETTEXT failed' }
+    if (![Chooser]::PostMessage($ok.Current.NativeWindowHandle,0x00F5,[IntPtr]::Zero,[IntPtr]::Zero)) { throw 'BM_CLICK failed' }
   }
   'snapshot' {
     $state = AssociationState
