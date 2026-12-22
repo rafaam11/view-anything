@@ -3,3 +3,5 @@ tests/fixtures/** -text
 public/licenses/** -text
 # Vendored upstream sources and their patches keep upstream bytes so git apply and re-vendoring stay reproducible.
 vendor/rhwp/** -text
+vendor/rhwp-core/** -text
+vendor/rhwp-core/*.tgz binary

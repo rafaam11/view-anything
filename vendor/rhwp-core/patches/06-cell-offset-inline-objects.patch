@@ -1,0 +1,258 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: JinminKim <va-local@invalid>
+Date: Wed, 9 Dec 2026 18:36:47 +0900
+Subject: [PATCH 6/7] fix: bound cell text offsets by text plus inline objects
+
+The editor caret counts inline objects (treat-as-char pictures, tables, equations, footnotes) as one slot, so clicking right of a picture in a text-less cell gives offset 1. The text-length bound rejected that position. Bound cell offsets by navigable_text_len, put offsets past the text at the paragraph end, and never skip more trailing slots than there are trailing controls so no control-less gap is written.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/document_core/commands/text_editing.rs    | 24 ++---
+ src/model/paragraph.rs                        | 10 ++-
+ src/wasm_api.rs                               | 23 +++--
+ .../issue_8556_insert_picture_in_cell.rs      | 88 +++++++++++++++++++
+ 4 files changed, 124 insertions(+), 21 deletions(-)
+
+diff --git a/src/document_core/commands/text_editing.rs b/src/document_core/commands/text_editing.rs
+index 0c8e90b..55842c0 100644
+--- a/src/document_core/commands/text_editing.rs
++++ b/src/document_core/commands/text_editing.rs
+@@ -448,17 +448,21 @@ fn relative_paragraph_flow_advance(paragraph: &Paragraph) -> Option<i64> {
+     )
+ }
+ 
+-/// 셀 글 편집의 범위를 검사한다. offset과 개수는 문단 글자(`Paragraph::text`)만 세고
+-/// 컨트롤(표·그림·필드 등)은 세지 않는다. 끝 위치(`offset == 글자 수`)는 허용한다.
++/// 셀 글 편집의 범위를 검사한다. offset은 글자 위치이고 글자 사이의 컨트롤은 세지 않는다.
++/// 다만 편집기 캐럿은 글자처럼 취급한 개체(그림·표·수식)와 각주 같은 인라인 개체도 한 자리로
++/// 세므로(셀 그림 오른쪽을 누르면 글자 수보다 큰 offset이 온다) 상한은 글자 수에 인라인
++/// 개체 수를 더한 논리 길이(`navigable_text_len`)다. 글자 수를 넘는 offset은 문단 끝에 넣는다.
+ fn check_cell_text_range(
+-    text_len: usize,
++    para: &Paragraph,
+     char_offset: usize,
+     count: usize,
+ ) -> Result<(), HwpError> {
+-    if char_offset > text_len || count > text_len - char_offset {
++    let end = crate::document_core::helpers::navigable_text_len(para);
++    if char_offset > end || count > end - char_offset {
++        let text_len = para.text.chars().count();
+         return Err(HwpError::RenderError(format!(
+-            "셀 글 범위를 벗어났습니다: offset={char_offset}, count={count}, 글자 수={text_len} \
+-             (offset은 글자만 세고 컨트롤은 세지 않습니다)"
++            "셀 글 범위를 벗어났습니다: offset={char_offset}, count={count}, \
++             글자 수={text_len}, 상한={end} (상한은 글자 수 + 인라인 개체 수)"
+         )));
+     }
+     Ok(())
+@@ -2299,7 +2303,7 @@ impl DocumentCore {
+             cell_para_idx,
+         )?;
+         let old_text_len = cell_para.text.chars().count();
+-        check_cell_text_range(old_text_len, char_offset, delete_count)?;
++        check_cell_text_range(cell_para, char_offset, delete_count)?;
+         let source_text_before =
+             crate::model::raw_provenance::bytes_digest(cell_para.text.as_bytes());
+         let stored_frame_before = StoredVerticalFrame::capture(cell_para);
+@@ -2675,7 +2679,7 @@ impl DocumentCore {
+             cell_para_idx,
+         )?;
+         let old_text_len = cell_para.text.chars().count();
+-        check_cell_text_range(old_text_len, char_offset, count)?;
++        check_cell_text_range(cell_para, char_offset, count)?;
+         let source_text_before =
+             crate::model::raw_provenance::bytes_digest(cell_para.text.as_bytes());
+         let stored_frame_before = StoredVerticalFrame::capture(cell_para);
+@@ -6555,7 +6559,7 @@ impl DocumentCore {
+             Some(path),
+         );
+         let cell_para = self.get_cell_paragraph_mut_by_path(section_idx, parent_para_idx, path)?;
+-        check_cell_text_range(cell_para.text.chars().count(), char_offset, 0)?;
++        check_cell_text_range(cell_para, char_offset, 0)?;
+         replace_paragraph_text(cell_para, char_offset, 0, text, active, false);
+ 
+         let inner_cell_para_idx = path.last().map(|entry| entry.2).unwrap_or(0);
+@@ -6616,7 +6620,7 @@ impl DocumentCore {
+         }
+ 
+         let cell_para = self.get_cell_paragraph_mut_by_path(section_idx, parent_para_idx, path)?;
+-        check_cell_text_range(cell_para.text.chars().count(), char_offset, count)?;
++        check_cell_text_range(cell_para, char_offset, count)?;
+         crate::document_core::queries::memo_query::delete_text_at_keeping_memos(
+             cell_para,
+             char_offset,
+diff --git a/src/model/paragraph.rs b/src/model/paragraph.rs
+index 65d4ed2..95e454f 100644
+--- a/src/model/paragraph.rs
++++ b/src/model/paragraph.rs
+@@ -1689,8 +1689,14 @@ impl Paragraph {
+         let utf16_insert_pos: u32 = if char_offset > text_len && !self.char_offsets.is_empty() {
+             // 텍스트 끝 이후 (인라인 컨트롤 뒤): 마지막 문자의 UTF-16 위치 + 폭 + 후행 갭
+             let last_char_end = char_end(self.char_offsets.len() - 1);
+-            // 후행 컨트롤 수 = char_offset - text_len
+-            let trailing_ctrl_count = (char_offset - text_len) as u32;
++            // 건너뛸 후행 컨트롤 수 = char_offset - text_len. 실제로 끝에 붙은 컨트롤보다
++            // 많이 건너뛰면 컨트롤 없는 빈 자리가 생기므로 그 수에서 멈춘다(문단 끝).
++            let trailing_controls = control_positions
++                .iter()
++                .enumerate()
++                .filter(|&(ci, &pos)| pos >= text_len && Some(ci) != trailing_number)
++                .count();
++            let trailing_ctrl_count = (char_offset - text_len).min(trailing_controls) as u32;
+             last_char_end + trailing_ctrl_count * 8
+         } else if inserts_before_inline_control {
+             let gap_start = if effective_char_offset == 0 || self.char_offsets.is_empty() {
+diff --git a/src/wasm_api.rs b/src/wasm_api.rs
+index 0b894c9..b9bd22b 100644
+--- a/src/wasm_api.rs
++++ b/src/wasm_api.rs
+@@ -2031,11 +2031,14 @@ impl HwpDocument {
+ 
+     /// 표 셀 내부 문단에 텍스트를 삽입한다.
+     ///
+-    /// `char_offset`은 셀 문단의 글자만 센다. 표·그림·필드 같은 컨트롤은 세지 않으므로
+-    /// `getCellParagraphLength`가 돌려주는 값과 같은 단위다. 0부터 그 값(문단 끝)까지 받고,
+-    /// 넘으면 문서를 바꾸지 않고 오류를 던진다. `insertTextInCellEx`, `insertTextInCellByPath`,
+-    /// `deleteTextInCell`, `deleteTextInCellEx`, `deleteTextInCellByPath`도 같은 규칙이다
+-    /// (삭제는 `char_offset + count`가 글자 수를 넘으면 오류).
++    /// `char_offset`은 글자 위치다. 0부터 글자 수(`getCellParagraphLength`)까지는 그 글자 앞
++    /// (글자 수면 글 끝)이고, 글자 사이에 놓인 컨트롤(표·그림·필드 따위)은 세지 않는다.
++    /// 편집기 캐럿은 인라인 개체(글자처럼 취급한 그림·표·수식, 각주 따위)를 한 자리로 세므로
++    /// 상한은 글자 수 + 그 문단의 인라인 개체 수다. 글자 수보다 큰 offset은 문단 끝, 곧 글 끝에
++    /// 붙은 개체 뒤를 뜻한다(그림만 있는 셀의 offset 1은 그림 뒤). 상한을 넘으면 문서를 바꾸지
++    /// 않고 오류를 던진다. `insertTextInCellEx`, `insertTextInCellByPath`, `deleteTextInCell`,
++    /// `deleteTextInCellEx`, `deleteTextInCellByPath`도 같은 규칙이다. 삭제는 `char_offset + count`가
++    /// 상한을 넘으면 오류이고, 지우는 것은 글자뿐이라 글 끝 뒤의 자리에는 지울 글자가 없다.
+     ///
+     /// 반환값: JSON `{"ok":true,"charOffset":<new_offset>}`. `new_offset`은 넣은 글의 끝
+     /// (`char_offset` + 넣은 글자 수, 줄바꿈 정규화 뒤)이다.
+@@ -2194,8 +2197,9 @@ impl HwpDocument {
+ 
+     /// 표 셀 내부 문단에서 텍스트를 삭제한다.
+     ///
+-    /// `char_offset`과 `count`는 글자만 센다(컨트롤 제외, `insertTextInCell` 설명 참고).
+-    /// `char_offset + count`가 문단 글자 수를 넘으면 문서를 바꾸지 않고 오류를 던진다.
++    /// `char_offset`과 `count`의 단위와 상한은 `insertTextInCell` 설명과 같다.
++    /// `char_offset + count`가 상한(글자 수 + 인라인 개체 수)을 넘으면 문서를 바꾸지 않고
++    /// 오류를 던진다. 지우는 것은 글자뿐이다.
+     ///
+     /// 반환값: JSON `{"ok":true,"charOffset":<offset_after_delete>}`
+     #[wasm_bindgen(js_name = deleteTextInCell)]
+@@ -2294,7 +2298,7 @@ impl HwpDocument {
+     // ─── 중첩 표 path 기반 편집 API ──────────────────────────
+ 
+     /// path로 고른 셀 문단에 텍스트를 삽입한다. offset 규칙은 `insertTextInCell`과 같다
+-    /// (글자만 세고 컨트롤은 세지 않으며, 문단 끝을 넘으면 오류).
++    /// (글자 위치이고 상한은 글자 수 + 인라인 개체 수, 넘으면 오류).
+     #[wasm_bindgen(js_name = insertTextInCellByPath)]
+     pub fn insert_text_in_cell_by_path_api(
+         &mut self,
+@@ -3413,7 +3417,8 @@ impl HwpDocument {
+         .map_err(|e| e.into())
+     }
+ 
+-    /// 표 셀 내 문단의 글자 수를 반환한다.
++    /// 표 셀 내 문단의 글자 수를 반환한다. 컨트롤은 세지 않는다. 셀 글 편집 offset의 상한은
++    /// 이 값에 인라인 개체 수를 더한 값이다(`insertTextInCell` 설명 참고).
+     #[wasm_bindgen(js_name = getCellParagraphLength)]
+     pub fn get_cell_paragraph_length(
+         &self,
+diff --git a/tests/cases/issue_8556_insert_picture_in_cell.rs b/tests/cases/issue_8556_insert_picture_in_cell.rs
+index 2b98d5f..2bda275 100644
+--- a/tests/cases/issue_8556_insert_picture_in_cell.rs
++++ b/tests/cases/issue_8556_insert_picture_in_cell.rs
+@@ -324,6 +324,94 @@ fn treat_as_char_toggle_relayouts_the_cell_line_like_a_text_edit() {
+     }
+ }
+ 
++fn cell_para(core: &DocumentCore) -> &rhwp::model::paragraph::Paragraph {
++    let table = core.document().sections[0]
++        .paragraphs
++        .iter()
++        .flat_map(|p| p.controls.iter())
++        .find_map(|c| match c {
++            Control::Table(t) => Some(t),
++            _ => None,
++        })
++        .expect("표");
++    &table.cells[0].paragraphs[0]
++}
++
++/// 셀 글 offset의 상한은 글자 수 + 인라인 개체 수다. 편집기는 그림만 있는 칸에서 그림 오른쪽을
++/// 누르면 offset 1을 준다(글자 수 0). 그 자리는 그림 뒤이고, 이어 치는 글은 빈 자리 없이 붙는다.
++/// 상한을 넘으면 문서를 바꾸지 않고 오류다. 0.9.1 은 어떤 offset이든 받고 넘는 만큼
++/// 컨트롤 없는 8유닛 자리를 만들었다.
++#[test]
++fn cell_text_offset_counts_an_inline_picture_and_rejects_past_it() {
++    let (mut core, para, control) = blank_cell_core();
++    let inserted = core
++        .insert_picture_in_cell_native(
++            0,
++            para,
++            0,
++            &[(control, 0, 0)],
++            &PNG,
++            5000,
++            3000,
++            1,
++            1,
++            "png",
++            "그림",
++            None,
++            None,
++        )
++        .unwrap();
++    let pic = serde_json::from_str::<serde_json::Value>(&inserted).unwrap()["controlIdx"]
++        .as_u64()
++        .unwrap() as usize;
++    let path = format!(r#"[{{"controlIndex":{control},"cellIndex":0,"cellParaIndex":0}}]"#);
++    core.set_cell_picture_properties_by_path_native(0, para, &path, pic, r#"{"treatAsChar":true}"#)
++        .unwrap();
++
++    let before = core.export_hwp_native().unwrap();
++    assert!(core
++        .insert_text_in_cell_native(0, para, control, 0, 0, 2, "x")
++        .is_err());
++    assert_eq!(
++        core.export_hwp_native().unwrap(),
++        before,
++        "offset 2 는 문서를 바꾸지 않는다"
++    );
++
++    let first = core
++        .insert_text_in_cell_native(0, para, control, 0, 0, 1, "x")
++        .expect("offset 1 은 그림 뒤");
++    assert_eq!(
++        serde_json::from_str::<serde_json::Value>(&first).unwrap()["charOffset"],
++        2
++    );
++    core.insert_text_in_cell_native(0, para, control, 0, 0, 2, "y")
++        .expect("이어 치는 글");
++    let cell = cell_para(&core);
++    assert_eq!(cell.text, "xy");
++    assert_eq!(
++        cell.char_offsets,
++        vec![8, 9],
++        "그림 자리 8유닛 뒤에 빈 자리 없이 붙는다"
++    );
++
++    let before = core.export_hwp_native().unwrap();
++    assert!(core
++        .insert_text_in_cell_native(0, para, control, 0, 0, 4, "z")
++        .is_err());
++    assert!(core
++        .delete_text_in_cell_native(0, para, control, 0, 0, 2, 2)
++        .is_err());
++    assert_eq!(
++        core.export_hwp_native().unwrap(),
++        before,
++        "상한을 넘으면 그대로다"
++    );
++
++    let reopened = DocumentCore::from_bytes(&before).unwrap();
++    assert_eq!(cell_para(&reopened).text, "xy");
++}
++
+ #[test]
+ fn invalid_cell_paragraph_does_not_register_image_data_or_change_document() {
+     let (mut core, para, control) = blank_cell_core();

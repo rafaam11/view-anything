@@ -1,0 +1,270 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: JinminKim <va-local@invalid>
+Date: Wed, 9 Dec 2026 21:01:03 +0900
+Subject: [PATCH 08/10] fix: keep split pieces of a wrapped line together in
+ the page ladder
+
+A paragraph beside a wrapped object stores one visual line as several
+line segs with the same vertical_pos and different column_start (#6086).
+The export ladder rewrite treated the second piece as a stale reset and
+moved it below its partner, stopped shifting at it, and counted a full
+line height for it when predicting the next stored page break.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/document_core/stored_page_ladder.rs | 185 +++++++++++++++++++++++-
+ 1 file changed, 177 insertions(+), 8 deletions(-)
+
+diff --git a/src/document_core/stored_page_ladder.rs b/src/document_core/stored_page_ladder.rs
+index 97957b7..b0a4eff 100644
+--- a/src/document_core/stored_page_ladder.rs
++++ b/src/document_core/stored_page_ladder.rs
+@@ -137,12 +137,15 @@ impl DocumentCore {
+                 continue;
+             };
+             let para = &paragraphs[para_idx];
+-            let reset = old < previous_end;
++            // 감싼 개체 옆에서 나눈 줄의 다음 조각은 되감김이 아니라 앞 조각과 같은 줄이다.
++            // 앞 조각을 옮길 때 함께 옮기므로(아래 `stop`) 이미 앞 조각이 받은 vpos에 있다.
++            let continuation = line > 0 && continues_line(&para.line_segs[line - 1], seg);
++            let reset = !continuation && old < previous_end;
+             // 손대지 않은 꼬리에서 지금 쪽 경계가 저장 경계와 맞으면 뒤는 불러온 때와 같다.
+             if role == Role::PageStart && reset && para_idx >= changed.end {
+                 break;
+             }
+-            if role == Role::Unknown || implementation {
++            if role == Role::Unknown || implementation || continuation {
+                 continue;
+             }
+             let target = match (role, reset, previous) {
+@@ -178,8 +181,10 @@ impl DocumentCore {
+             let para = &mut paragraphs[para_idx];
+             let old_end = paragraph_flow_end(para);
+             // 문단 안에서 다시 되감기는 줄(다음 쪽 경계)부터는 저장 좌표를 그대로 둔다.
++            // 나눈 줄의 다음 조각은 되감김이 아니므로 앞 조각과 함께 옮긴다.
+             let stop = (line + 1..para.line_segs.len()).find(|&index| {
+-                para.line_segs[index].vertical_pos < line_end(&para.line_segs[index - 1])
++                let (previous, current) = (&para.line_segs[index - 1], &para.line_segs[index]);
++                current.vertical_pos < line_end(previous) && !continues_line(previous, current)
+             });
+             shift_lines(para, line..stop.unwrap_or(para.line_segs.len()), delta);
+             if stop.is_none() {
+@@ -312,8 +317,10 @@ fn drops_next_break(
+     }
+ }
+ 
+-/// `at` 줄을 `target`에 둘 때 `end` 문단 앞 마지막 줄이 놓일 vpos.
++/// `at`(문단, 문단 안 줄 번호) 줄을 `target`(HWPUNIT vpos)에 둘 때 `end` 문단 앞 마지막 줄이
++/// 놓일 vpos(HWPUNIT).
+ /// 저장 줄 사이 간격을 따르고, 되감긴 줄은 이어 쓰기와 같이 앞 줄 끝에서 잇는다.
++/// 감싼 개체 옆에서 나눈 줄의 다음 조각(`continues_line`)은 앞 조각과 같은 vpos에 둔다.
+ fn rewritten_last_vpos(
+     paragraphs: &[Paragraph],
+     at: (usize, usize),
+@@ -325,15 +332,17 @@ fn rewritten_last_vpos(
+         .enumerate()
+         .flat_map(|(offset, para)| {
+             let skip = if offset == 0 { at.1 } else { 0 };
+-            para.line_segs.iter().skip(skip)
++            para.line_segs.iter().enumerate().skip(skip)
+         });
+-    let Some(mut previous) = lines.next() else {
++    let Some((_, mut previous)) = lines.next() else {
+         return target;
+     };
+     let mut position = target;
+-    for seg in lines {
++    for (line, seg) in lines {
+         let previous_end = line_end(previous);
+-        let step = if seg.vertical_pos < previous_end {
++        let step = if line > 0 && continues_line(previous, seg) {
++            0
++        } else if seg.vertical_pos < previous_end {
+             previous_end - previous.vertical_pos
+         } else {
+             seg.vertical_pos - previous.vertical_pos
+@@ -379,6 +388,22 @@ fn line_end(seg: &LineSeg) -> i32 {
+         .saturating_add(height.saturating_add(seg.line_spacing))
+ }
+ 
++/// 같은 문단의 바로 앞 줄 `previous`에 이어 `current`가 같은 줄의 다음 조각인가.
++///
++/// 감싼(어울림) 개체가 한 줄을 좌우로 가르면 한컴은 그 줄을 저장 줄 여럿으로 적는다(#6086).
++/// 둘째 이후 조각은 앞 조각과 vpos(HWPUNIT)가 같고 `column_start`(단 왼쪽 기준 HWPUNIT)만
++/// 다르다. 조판도 같은 판정으로 이 조각에 높이를 주지 않는다
++/// (`renderer/typeset/paragraph/format.rs`의 `horizontal_split_continuation`).
++/// 그래서 vpos가 앞 줄 끝보다 작아도 되감김(쪽 경계)이 아니다.
++fn continues_line(previous: &LineSeg, current: &LineSeg) -> bool {
++    let real = |seg: &LineSeg| seg.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0;
++    real(previous)
++        && real(current)
++        && current.vertical_pos >= 0
++        && current.vertical_pos == previous.vertical_pos
++        && current.column_start != previous.column_start
++}
++
+ /// 문단 기준 위아래 배치 개체가 첫 줄을 개체 아래로 미는 문단.
+ fn hosts_para_topbottom_object(para: &Paragraph) -> bool {
+     para.controls.iter().any(|control| {
+@@ -406,7 +431,9 @@ fn shift_lines(para: &mut Paragraph, lines: Range<usize>, delta: i32) {
+ 
+ #[cfg(test)]
+ mod tests {
++    use super::{rewritten_last_vpos, Role};
+     use crate::document_core::DocumentCore;
++    use crate::model::paragraph::{LineSeg, Paragraph};
+     use crate::renderer::pagination::PageItem;
+ 
+     fn sample(path: &str) -> Vec<u8> {
+@@ -501,6 +528,148 @@ mod tests {
+         assert_eq!(page_layout(&reopened), page_layout(&core));
+     }
+ 
++    /// 감싼 개체 옆 한 줄을 나눠 적은 저장 줄(#6086)의 둘째 이후 조각: 앞 조각과 같은 vpos에
++    /// `column_start`만 다르다(`renderer/typeset/paragraph/format.rs`의 판정과 같다).
++    fn split_continuations(para: &Paragraph) -> Vec<usize> {
++        let real = |seg: &LineSeg| seg.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0;
++        (1..para.line_segs.len())
++            .filter(|&line| {
++                let (prev, cur) = (&para.line_segs[line - 1], &para.line_segs[line]);
++                real(prev)
++                    && real(cur)
++                    && cur.vertical_pos >= 0
++                    && cur.vertical_pos == prev.vertical_pos
++                    && cur.column_start != prev.column_start
++            })
++            .collect()
++    }
++
++    /// 감싼 개체 옆에서 한 줄을 나눠 적은 문단 앞의 글을 늘려 저장해도 나눈 조각은 한 vpos에
++    /// 남는다. 고치기 전에는 둘째 조각을 낡은 되감김으로 보고 앞 조각 끝으로 옮겼다.
++    #[test]
++    fn split_lines_beside_a_wrapped_object_keep_one_vpos() {
++        let path = "issue6086/30098_resident_registration_reform.hwp";
++        let mut core = DocumentCore::from_bytes(&sample(path)).expect("열기");
++        let (sec, first) = core
++            .document
++            .sections
++            .iter()
++            .enumerate()
++            .find_map(|(sec, section)| {
++                section
++                    .paragraphs
++                    .iter()
++                    .position(|para| !split_continuations(para).is_empty())
++                    .map(|para| (sec, para))
++            })
++            .expect("나눠 적은 줄이 있는 문단");
++        let grown = (0..first)
++            .rev()
++            .find(|&index| {
++                let para = &core.document.sections[sec].paragraphs[index];
++                para.controls.is_empty() && para.text.chars().count() > 3
++            })
++            .expect("앞 글자 문단");
++        let split: Vec<(usize, Vec<usize>)> = core.document.sections[sec].paragraphs[grown + 1..]
++            .iter()
++            .enumerate()
++            .map(|(offset, para)| (grown + 1 + offset, split_continuations(para)))
++            .filter(|(_, lines)| !lines.is_empty())
++            .collect();
++        let len = core.document.sections[sec].paragraphs[grown]
++            .text
++            .chars()
++            .count();
++        let long = format!("{}끝", "가나다라마바사 ".repeat(40));
++        core.insert_text_native(sec, grown, len, &long)
++            .expect("글 넣기");
++        assert!(core.page_ladder_sections().contains(&sec), "다시 쓰는 구역");
++        let changed = core.changed_ladder(sec).expect("바뀐 사다리");
++        assert!(changed.start <= first, "{changed:?}, 첫 나눈 문단 {first}");
++
++        let live_before = core.document.sections[sec].clone();
++        let snapshot = core.prepare_hwp_export_snapshot();
++        let paragraphs = &snapshot.document().sections[sec].paragraphs;
++        for (para_idx, lines) in &split {
++            for &line in lines {
++                let segs = &paragraphs[*para_idx].line_segs;
++                assert_eq!(
++                    segs[line].vertical_pos,
++                    segs[line - 1].vertical_pos,
++                    "문단 {para_idx} 줄 {line}: {:?}",
++                    segs.iter()
++                        .map(|seg| (seg.vertical_pos, seg.column_start))
++                        .collect::<Vec<_>>()
++                );
++            }
++        }
++        let ladder = |paragraphs: &[Paragraph]| -> Vec<Vec<i32>> {
++            paragraphs
++                .iter()
++                .map(|para| para.line_segs.iter().map(|seg| seg.vertical_pos).collect())
++                .collect()
++        };
++        assert_eq!(
++            ladder(&core.document.sections[sec].paragraphs),
++            ladder(&live_before.paragraphs),
++            "편집 중인 문서는 그대로"
++        );
++    }
++
++    /// 줄 높이 1000, 줄 간격 600(HWPUNIT)인 저장 줄. 줄 끝은 vpos + 1600이다.
++    fn seg(vertical_pos: i32, column_start: i32) -> LineSeg {
++        LineSeg {
++            vertical_pos,
++            line_height: 1000,
++            text_height: 1000,
++            line_spacing: 600,
++            column_start,
++            ..LineSeg::default()
++        }
++    }
++
++    fn para(segs: Vec<LineSeg>) -> Paragraph {
++        Paragraph {
++            line_segs: segs,
++            ..Paragraph::default()
++        }
++    }
++
++    /// 낡은 되감김 줄을 앞 문단 끝으로 옮길 때 감싼 개체 옆에서 나눈 같은 줄의 조각도 함께
++    /// 옮기고, 그 조각을 다시 되감김으로 보고 따로 옮기지 않는다.
++    #[test]
++    fn a_moved_line_carries_its_split_pieces() {
++        let core = DocumentCore::new_empty();
++        let mut paragraphs = vec![
++            para(vec![seg(0, 0)]),
++            para(vec![seg(100, 0), seg(100, 20000), seg(1700, 0)]),
++            para(vec![seg(3300, 0)]),
++        ];
++        let slots = [
++            (0, 0, Role::PageStart),
++            (1, 0, Role::Follows),
++            (1, 1, Role::Follows),
++            (1, 2, Role::Follows),
++            (2, 0, Role::Follows),
++        ];
++        core.rewrite_ladder(&mut paragraphs, &slots, 0..3, false);
++        let ladder: Vec<Vec<i32>> = paragraphs
++            .iter()
++            .map(|para| para.line_segs.iter().map(|seg| seg.vertical_pos).collect())
++            .collect();
++        assert_eq!(ladder, vec![vec![0], vec![1600, 1600, 3200], vec![4800]]);
++    }
++
++    /// 쪽 원점으로 옮긴 뒤의 마지막 줄 vpos를 셀 때 나눈 줄의 다음 조각은 높이가 없다.
++    #[test]
++    fn split_pieces_add_no_height_to_the_rewritten_last_line() {
++        let paragraphs = vec![
++            para(vec![seg(0, 0), seg(0, 20000), seg(1600, 0)]),
++            para(vec![seg(0, 0)]),
++        ];
++        assert_eq!(rewritten_last_vpos(&paragraphs, (0, 0), 0, 1), 1600);
++    }
++
+     /// 넣었다 지워 사다리가 불러올 때와 같으면 저장 줄 좌표를 바꾸지 않는다.
+     #[test]
+     fn an_unchanged_ladder_is_saved_as_loaded() {
+-- 
+2.52.0.windows.1
+

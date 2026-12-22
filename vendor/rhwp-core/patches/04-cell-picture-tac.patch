@@ -1,0 +1,409 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: JinminKim <va-local@invalid>
+Date: Wed, 9 Dec 2026 17:51:22 +0900
+Subject: [PATCH 4/7] fix: relayout cell pictures when treat-as-char changes
+
+setCellPicturePropertiesByPath now migrates the anchor like the body path and reflows the cell paragraph with the same box as cell text input, then recomputes cell vpos. insertPictureInCell takes an optional trailing treatAsChar.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../commands/object_ops/table.rs              | 63 ++++++++++++-
+ src/document_core/commands/text_editing.rs    | 75 ++++++++++-----
+ src/wasm_api.rs                               | 54 +++++++----
+ .../issue_8556_insert_picture_in_cell.rs      | 94 +++++++++++++++++++
+ 4 files changed, 243 insertions(+), 43 deletions(-)
+
+diff --git a/src/document_core/commands/object_ops/table.rs b/src/document_core/commands/object_ops/table.rs
+index 5a91bf8..b41d5bd 100644
+--- a/src/document_core/commands/object_ops/table.rs
++++ b/src/document_core/commands/object_ops/table.rs
+@@ -1732,9 +1732,8 @@ impl DocumentCore {
+     ///
+     /// `set_cell_shape_properties_by_path_native` 와 동일 패턴 — 셀 path 순회 후
+     /// inner_control_idx 의 Picture 에 대해 `apply_picture_props_inner` 적용.
+-    /// v2 의 tac 토글 마이그레이션 path 는 본 셀 안 picture path 에서는 적용되지
+-    /// 않는다 (셀 안 inline picture 는 이미 셀 안 위치에 있고, 한컴은 inline→floating
+-    /// 자동 변환을 별도 path 로 처리. 본 PR 의 v2 scope 는 floating→inline 만).
++    /// `treatAsChar`가 바뀌면 본문 경로와 같은 전환(앵커·줄 높이)을 셀 문단에 하고,
++    /// 셀 글 입력과 같은 폭으로 그 문단을 다시 짠 뒤 셀 안 vpos를 다시 잡는다.
+     pub fn set_cell_picture_properties_by_path_native(
+         &mut self,
+         section_idx: usize,
+@@ -1752,7 +1751,7 @@ impl DocumentCore {
+             restrict_enabled_by_this_call || json_i32(props_json, "horzOffset").is_some();
+         let clamp_vert =
+             restrict_enabled_by_this_call || json_i32(props_json, "vertOffset").is_some();
+-        let caption_changed = {
++        let (caption_changed, tac_toggled) = {
+             let section = self.document.sections.get_mut(section_idx).ok_or_else(|| {
+                 HwpError::RenderError(format!("구역 인덱스 {} 범위 초과", section_idx))
+             })?;
+@@ -1772,12 +1771,21 @@ impl DocumentCore {
+                 }
+             };
+             let had_caption = pic.caption.is_some();
++            let was_tac = pic.common.treat_as_char;
+             let caption_created = Self::apply_picture_props_inner(pic, props_json);
+-            caption_created || (had_caption && pic.caption.is_none())
++            // 본문 경로와 같다: packed attr이 낡으면 직렬화가 옛 앵커를 되살린다.
++            crate::serializer::control::sync_anchor_bits(&mut pic.common);
++            (
++                caption_created || (had_caption && pic.caption.is_none()),
++                was_tac != pic.common.treat_as_char,
++            )
+         };
+         if caption_changed {
+             crate::parser::assign_auto_numbers(&mut self.document);
+         }
++        if tac_toggled {
++            self.migrate_cell_picture_tac(section_idx, parent_para_idx, &path, inner_control_idx)?;
++        }
+         let section = &mut self.document.sections[section_idx];
+         Self::clamp_direct_owner_cell_picture_offsets(
+             section,
+@@ -1805,6 +1813,51 @@ impl DocumentCore {
+         });
+         Ok("{\"ok\":true}".to_string())
+     }
++
++    /// 셀 문단 그림의 글자처럼 취급이 바뀐 뒤 그 문단의 줄과 셀 안 vpos를 맞춘다.
++    /// 전환 규칙은 본문 경로(`set_picture_properties_native`)와 같고, 상자는 셀 글
++    /// 입력(`reflow_cell_paragraph_by_path`)과 같은 폭으로 만든다.
++    fn migrate_cell_picture_tac(
++        &mut self,
++        section_idx: usize,
++        parent_para_idx: usize,
++        path: &[(usize, usize, usize)],
++        inner_control_idx: usize,
++    ) -> Result<(), HwpError> {
++        let width = self
++            .cell_paragraph_width_by_path(section_idx, parent_para_idx, path)
++            .ok_or_else(|| HwpError::RenderError("셀 경로의 폭을 찾을 수 없습니다".to_string()))?;
++        let styles = self.resolve_render_styles();
++        let dpi = self.dpi;
++        let section = self.document.sections.get_mut(section_idx).ok_or_else(|| {
++            HwpError::RenderError(format!("구역 인덱스 {} 범위 초과", section_idx))
++        })?;
++        let para = Self::resolve_cell_paragraph_mut(section, parent_para_idx, path)?;
++        let now_tac = matches!(
++            para.controls.get(inner_control_idx),
++            Some(Control::Picture(pic)) if pic.common.treat_as_char
++        );
++        let frame = width.paragraph_box(styles.para_styles.get(para.para_shape_id as usize), dpi);
++        if now_tac {
++            Self::migrate_picture_floating_to_inline(para, inner_control_idx, frame, &styles, dpi);
++        } else if para.text.is_empty() && para.char_offsets.is_empty() {
++            Self::migrate_empty_picture_para_inline_to_floating(para);
++        } else {
++            super::picture_inline_migration::reflow_text_host(para, frame, &styles, dpi);
++        }
++        let cell_para_idx = path.last().map_or(0, |entry| entry.2);
++        self.recalculate_cell_paragraph_vpos_by_path(
++            section_idx,
++            parent_para_idx,
++            path,
++            cell_para_idx,
++            None,
++        );
++        self.mark_cell_control_dirty(section_idx, parent_para_idx, path[0].0);
++        self.mark_section_dirty(section_idx);
++        Ok(())
++    }
++
+     /// [Task #1171 / PR #1254] 표 셀/글상자 내부 Picture 삭제 (cell_path 기반).
+     pub fn delete_cell_picture_control_by_path_native(
+         &mut self,
+diff --git a/src/document_core/commands/text_editing.rs b/src/document_core/commands/text_editing.rs
+index 6482920..0c8e90b 100644
+--- a/src/document_core/commands/text_editing.rs
++++ b/src/document_core/commands/text_editing.rs
+@@ -79,6 +79,28 @@ fn boundary_controls_to_delete(
+ 
+ pub(crate) type CellReflowMetrics = (i32, i16, i16);
+ 
++/// 셀(또는 머리말·꼬리말) 문단을 짤 안쪽 폭. 문단 모양마다 상자는 `paragraph_box`가 만든다.
++#[derive(Clone, Copy)]
++pub(crate) struct CellParagraphWidth {
++    available_px: f64,
++    header_footer: bool,
++}
++
++impl CellParagraphWidth {
++    pub(crate) fn paragraph_box(
++        self,
++        para_style: Option<&crate::renderer::style_resolver::ResolvedParaStyle>,
++        dpi: f64,
++    ) -> ParagraphBox {
++        if self.header_footer {
++            let margins = para_style.map_or(0.0, |s| s.margin_left + s.margin_right);
++            ParagraphBox::content_width_px((self.available_px - margins).max(0.0), dpi)
++        } else {
++            ParagraphBox::content_for_style(self.available_px, para_style, dpi)
++        }
++    }
++}
++
+ fn validate_form_boundary_metadata(
+     paragraph: &Paragraph,
+     from: usize,
+@@ -3668,20 +3690,41 @@ impl DocumentCore {
+         path: &[(usize, usize, usize)],
+         cell_para_idx: usize,
+     ) {
+-        use crate::renderer::hwpunit_to_px;
+-
+-        let Some((cell_width, pad_left, pad_right)) =
+-            self.resolve_innermost_cell_metrics(section_idx, parent_para_idx, path)
++        let Some(width) = self.cell_paragraph_width_by_path(section_idx, parent_para_idx, path)
+         else {
+             return;
+         };
+         let styles = self.resolve_render_styles();
+         let dpi = self.dpi;
++        let Ok(paras) = self.get_cell_paragraphs_mut_by_path(section_idx, parent_para_idx, path)
++        else {
++            return;
++        };
++        let Some(cell_para) = paras.get_mut(cell_para_idx) else {
++            return;
++        };
++        let para_style = styles.para_styles.get(cell_para.para_shape_id as usize);
++        let paragraph_box = width.paragraph_box(para_style, dpi);
++        // 셀 내용 상자 — 열이 없으므로 미스냅.
++        reflow_line_segs(cell_para, paragraph_box, &styles, dpi);
++    }
++
++    /// path 가 가리키는 최내곽 셀(머리말·꼬리말 포함) 문단을 짤 폭.
++    /// 셀 문단을 다시 짜는 경로는 모두 이 폭으로 상자를 만든다.
++    pub(crate) fn cell_paragraph_width_by_path(
++        &self,
++        section_idx: usize,
++        parent_para_idx: usize,
++        path: &[(usize, usize, usize)],
++    ) -> Option<CellParagraphWidth> {
++        use crate::renderer::hwpunit_to_px;
++
++        let (cell_width, pad_left, pad_right) =
++            self.resolve_innermost_cell_metrics(section_idx, parent_para_idx, path)?;
++        let dpi = self.dpi;
+         let cell_width_px = hwpunit_to_px(cell_width, dpi);
+         let pad_left_px = hwpunit_to_px(pad_left as i32, dpi);
+         let pad_right_px = hwpunit_to_px(pad_right as i32, dpi);
+-        let available_width = (cell_width_px - pad_left_px - pad_right_px).max(0.0);
+-
+         // 머리말·꼬리말 문단은 그 편집 경로(`reflow_hf_paragraph`)와 같은 상자로 다시 짠다.
+         let header_footer = path.len() == 1
+             && self
+@@ -3691,22 +3734,10 @@ impl DocumentCore {
+                 .and_then(|section| section.paragraphs.get(parent_para_idx))
+                 .and_then(|para| para.controls.get(path[0].0))
+                 .is_some_and(|control| control.header_footer_paragraphs().is_some());
+-        let Ok(paras) = self.get_cell_paragraphs_mut_by_path(section_idx, parent_para_idx, path)
+-        else {
+-            return;
+-        };
+-        let Some(cell_para) = paras.get_mut(cell_para_idx) else {
+-            return;
+-        };
+-        let para_style = styles.para_styles.get(cell_para.para_shape_id as usize);
+-        let paragraph_box = if header_footer {
+-            let margins = para_style.map_or(0.0, |s| s.margin_left + s.margin_right);
+-            ParagraphBox::content_width_px((available_width - margins).max(0.0), dpi)
+-        } else {
+-            ParagraphBox::content_for_style(available_width, para_style, dpi)
+-        };
+-        // 셀 내용 상자 — 열이 없으므로 미스냅.
+-        reflow_line_segs(cell_para, paragraph_box, &styles, dpi);
++        Some(CellParagraphWidth {
++            available_px: (cell_width_px - pad_left_px - pad_right_px).max(0.0),
++            header_footer,
++        })
+     }
+ 
+     /// [#2755] path 기반 셀 문단 vpos 재계산 (깊이 ≥ 2 중첩 표 지원).
+diff --git a/src/wasm_api.rs b/src/wasm_api.rs
+index 3dd619a..0b894c9 100644
+--- a/src/wasm_api.rs
++++ b/src/wasm_api.rs
+@@ -4564,6 +4564,10 @@ impl HwpDocument {
+     /// `cell_path_json` 이 가리키는 셀 문단의 컨트롤로 넣는다(가로 기준 단, 세로 기준 문단,
+     /// 한컴 저장본과 같은 구조). `offset_x_hu`/`offset_y_hu` 는 그 기준의 HWPUNIT(음수 허용).
+     /// 반환 `controlIdx` 는 셀 문단 안 번호다 — 속성은 `setCellPicturePropertiesByPath` 로 바꾼다.
++    ///
++    /// `treat_as_char`(선택): `true` 면 넣은 뒤 바로 글자처럼 취급으로 바꾸고 셀 문단을 다시
++    /// 짠다(`setCellPicturePropertiesByPath({treatAsChar:true})` 와 같은 결과). 이때 오프셋은
++    /// 쓰이지 않는다. 생략하거나 `false` 면 지금처럼 띄운 그림으로 넣는다.
+     #[wasm_bindgen(js_name = insertPictureInCell)]
+     #[allow(clippy::too_many_arguments)]
+     pub fn insert_picture_in_cell(
+@@ -4581,24 +4585,39 @@ impl HwpDocument {
+         description: &str,
+         offset_x_hu: Option<i32>,
+         offset_y_hu: Option<i32>,
++        treat_as_char: Option<bool>,
+     ) -> Result<String, JsValue> {
+         let cell_path = DocumentCore::parse_cell_path(cell_path_json).map_err(JsValue::from)?;
+-        self.insert_picture_in_cell_native(
+-            section_idx as usize,
+-            para_idx as usize,
+-            char_offset as usize,
+-            &cell_path,
+-            image_data,
+-            width,
+-            height,
+-            natural_width_px,
+-            natural_height_px,
+-            extension,
+-            description,
+-            offset_x_hu,
+-            offset_y_hu,
+-        )
+-        .map_err(|e| e.into())
++        let inserted = self
++            .insert_picture_in_cell_native(
++                section_idx as usize,
++                para_idx as usize,
++                char_offset as usize,
++                &cell_path,
++                image_data,
++                width,
++                height,
++                natural_width_px,
++                natural_height_px,
++                extension,
++                description,
++                offset_x_hu,
++                offset_y_hu,
++            )
++            .map_err(JsValue::from)?;
++        if treat_as_char == Some(true) {
++            let control_idx = crate::document_core::helpers::json_u32(&inserted, "controlIdx")
++                .ok_or_else(|| JsValue::from_str("controlIdx 를 읽을 수 없습니다"))?;
++            self.set_cell_picture_properties_by_path_native(
++                section_idx as usize,
++                para_idx as usize,
++                cell_path_json,
++                control_idx as usize,
++                r#"{"treatAsChar":true}"#,
++            )
++            .map_err(JsValue::from)?;
++        }
++        Ok(inserted)
+     }
+ 
+     /// 띄운 그림을 다른 문단·셀 문단으로 옮겨 붙인다 (다른 쪽으로 끌어 놓기).
+@@ -5131,6 +5150,9 @@ impl HwpDocument {
+     }
+ 
+     /// [Task #1151 v4] 표 셀 내 Picture 속성 변경 (by_path). Shape 패턴 정합.
++    ///
++    /// `treatAsChar` 를 바꾸면 본문 그림처럼 위치 기준을 옮기고 그 셀 문단을 바로 다시 짠다
++    /// (글자를 넣었다 지운 뒤와 같은 줄 높이·위치).
+     #[wasm_bindgen(js_name = setCellPicturePropertiesByPath)]
+     pub fn set_cell_picture_properties_by_path(
+         &mut self,
+diff --git a/tests/cases/issue_8556_insert_picture_in_cell.rs b/tests/cases/issue_8556_insert_picture_in_cell.rs
+index ab7a9a8..2b98d5f 100644
+--- a/tests/cases/issue_8556_insert_picture_in_cell.rs
++++ b/tests/cases/issue_8556_insert_picture_in_cell.rs
+@@ -230,6 +230,100 @@ fn blank_cell_core() -> (DocumentCore, usize, usize) {
+     (core, para, control)
+ }
+ 
++/// 첫 쪽에 그린 첫 그림의 y(px).
++fn image_y(core: &DocumentCore) -> f64 {
++    let svg = core.render_page_svg_native(0).expect("첫 쪽 SVG");
++    let start = svg.find("<image").expect("그린 그림");
++    let tag = &svg[start..start + svg[start..].find('>').unwrap()];
++    let y = tag.split(" y=\"").nth(1).expect("그림 y");
++    y[..y.find('"').unwrap()].parse().unwrap()
++}
++
++fn cell_line_height(core: &DocumentCore) -> i32 {
++    let table = core.document().sections[0]
++        .paragraphs
++        .iter()
++        .flat_map(|p| p.controls.iter())
++        .find_map(|c| match c {
++            Control::Table(t) => Some(t),
++            _ => None,
++        })
++        .expect("표");
++    table.cells[0].paragraphs[0].line_segs[0].line_height
++}
++
++/// 칸 그림의 글자처럼 취급을 켜고 끄면 그 자리에서 칸 줄을 다시 짠다. 결과는 칸에 글자를 넣었다
++/// 지운 뒤(같은 문단을 다시 짠 상태)와 같아야 하고, 저장 후 다시 열어도 같아야 한다.
++/// 0.9.1 은 속성만 바꾸고 줄을 다시 짜지 않아 켠 직후 그림이 띄운 자리(y175)에 남았다.
++#[test]
++fn treat_as_char_toggle_relayouts_the_cell_line_like_a_text_edit() {
++    for host_text in ["", "가나다"] {
++        let (mut core, para, control) = blank_cell_core();
++        if !host_text.is_empty() {
++            core.insert_text_in_cell_native(0, para, control, 0, 0, 0, host_text)
++                .unwrap();
++        }
++        let inserted = core
++            .insert_picture_in_cell_native(
++                0,
++                para,
++                0,
++                &[(control, 0, 0)],
++                &PNG,
++                5000,
++                3000,
++                1,
++                1,
++                "png",
++                "그림",
++                None,
++                None,
++            )
++            .unwrap();
++        let pic = serde_json::from_str::<serde_json::Value>(&inserted).unwrap()["controlIdx"]
++            .as_u64()
++            .unwrap() as usize;
++        let path = format!(r#"[{{"controlIndex":{control},"cellIndex":0,"cellParaIndex":0}}]"#);
++        for treat_as_char in [true, false] {
++            let label = format!("글 {host_text:?}, 글자처럼 취급 {treat_as_char}");
++            core.set_cell_picture_properties_by_path_native(
++                0,
++                para,
++                &path,
++                pic,
++                &format!(r#"{{"treatAsChar":{treat_as_char}}}"#),
++            )
++            .unwrap();
++            assert_eq!(cell_picture(core.document(), &label).4, treat_as_char);
++            if treat_as_char {
++                assert!(
++                    cell_line_height(&core) >= 3000,
++                    "{label}: 줄 높이가 그림 높이를 담는다"
++                );
++            }
++            let toggled = (image_y(&core), cell_line_height(&core));
++
++            let reopened = DocumentCore::from_bytes(&core.export_hwp_native().unwrap()).unwrap();
++            assert!(
++                (image_y(&reopened) - toggled.0).abs() < 0.5,
++                "{label}: 다시 연 뒤 그림 y {} ≠ {}",
++                image_y(&reopened),
++                toggled.0
++            );
++
++            core.insert_text_in_cell_native(0, para, control, 0, 0, 0, "x")
++                .unwrap();
++            core.delete_text_in_cell_native(0, para, control, 0, 0, 0, 1)
++                .unwrap();
++            let edited = (image_y(&core), cell_line_height(&core));
++            assert!(
++                (edited.0 - toggled.0).abs() < 0.5 && edited.1 == toggled.1,
++                "{label}: 전환 직후 {toggled:?} ≠ 글을 넣었다 지운 뒤 {edited:?}"
++            );
++        }
++    }
++}
++
+ #[test]
+ fn invalid_cell_paragraph_does_not_register_image_data_or_change_document() {
+     let (mut core, para, control) = blank_cell_core();

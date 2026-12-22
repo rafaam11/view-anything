@@ -25,10 +25,10 @@ const files = (dir: string): string[] =>
     .map(e => relative(dir, join(e.parentPath, e.name)).replaceAll("\\", "/"))
     .sort();
 
-test("the engine is pinned to the version its notices were copied from", () => {
+test("the engine is pinned to the build its notices were copied from", () => {
   const app = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
-  expect(app.dependencies["@rhwp/core"]).toBe("0.9.1");
-  expect(JSON.parse(readFileSync(join(pkg, "package.json"), "utf8")).version).toBe("0.9.1");
+  expect(app.dependencies["@rhwp/core"]).toBe("file:vendor/rhwp-core/rhwp-core-0.9.1-va.1.tgz");
+  expect(JSON.parse(readFileSync(join(pkg, "package.json"), "utf8")).version).toBe("0.9.1-va.1");
 });
 
 test("the app ships the engine's license and every notice, byte for byte", () => {

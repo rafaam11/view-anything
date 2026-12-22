@@ -1,0 +1,166 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: JinminKim <va-local@invalid>
+Date: Wed, 9 Dec 2026 14:49:36 +0900
+Subject: [PATCH 3/7] fix: reject cell text offsets past the paragraph end
+
+insertTextInCell, deleteTextInCell and their Ex and ByPath variants accepted an offset past the end of the cell paragraph and clamped it, so a caller counting controls wrote text at the wrong place without an error. They now return an error and leave the document unchanged. The offset counts characters only, not controls, as documented on insertTextInCell.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/document_core/commands/text_editing.rs | 20 +++++++++++++
+ src/wasm_api.rs                            | 15 +++++++++-
+ src/wasm_api/tests.rs                      | 35 ++++++++++++++++++++++
+ 3 files changed, 69 insertions(+), 1 deletion(-)
+
+diff --git a/src/document_core/commands/text_editing.rs b/src/document_core/commands/text_editing.rs
+index a11a530..6482920 100644
+--- a/src/document_core/commands/text_editing.rs
++++ b/src/document_core/commands/text_editing.rs
+@@ -426,6 +426,22 @@ fn relative_paragraph_flow_advance(paragraph: &Paragraph) -> Option<i64> {
+     )
+ }
+ 
++/// 셀 글 편집의 범위를 검사한다. offset과 개수는 문단 글자(`Paragraph::text`)만 세고
++/// 컨트롤(표·그림·필드 등)은 세지 않는다. 끝 위치(`offset == 글자 수`)는 허용한다.
++fn check_cell_text_range(
++    text_len: usize,
++    char_offset: usize,
++    count: usize,
++) -> Result<(), HwpError> {
++    if char_offset > text_len || count > text_len - char_offset {
++        return Err(HwpError::RenderError(format!(
++            "셀 글 범위를 벗어났습니다: offset={char_offset}, count={count}, 글자 수={text_len} \
++             (offset은 글자만 세고 컨트롤은 세지 않습니다)"
++        )));
++    }
++    Ok(())
++}
++
+ /// focused page-tree patch가 사용하는 LineSeg identity가 동일한지 확인한다.
+ ///
+ /// HWPX suffix edit은 저장 prefix를 보존할 수 있어도 마지막 줄의 `text_start`만 이동할
+@@ -2261,6 +2277,7 @@ impl DocumentCore {
+             cell_para_idx,
+         )?;
+         let old_text_len = cell_para.text.chars().count();
++        check_cell_text_range(old_text_len, char_offset, delete_count)?;
+         let source_text_before =
+             crate::model::raw_provenance::bytes_digest(cell_para.text.as_bytes());
+         let stored_frame_before = StoredVerticalFrame::capture(cell_para);
+@@ -2636,6 +2653,7 @@ impl DocumentCore {
+             cell_para_idx,
+         )?;
+         let old_text_len = cell_para.text.chars().count();
++        check_cell_text_range(old_text_len, char_offset, count)?;
+         let source_text_before =
+             crate::model::raw_provenance::bytes_digest(cell_para.text.as_bytes());
+         let stored_frame_before = StoredVerticalFrame::capture(cell_para);
+@@ -6506,6 +6524,7 @@ impl DocumentCore {
+             Some(path),
+         );
+         let cell_para = self.get_cell_paragraph_mut_by_path(section_idx, parent_para_idx, path)?;
++        check_cell_text_range(cell_para.text.chars().count(), char_offset, 0)?;
+         replace_paragraph_text(cell_para, char_offset, 0, text, active, false);
+ 
+         let inner_cell_para_idx = path.last().map(|entry| entry.2).unwrap_or(0);
+@@ -6566,6 +6585,7 @@ impl DocumentCore {
+         }
+ 
+         let cell_para = self.get_cell_paragraph_mut_by_path(section_idx, parent_para_idx, path)?;
++        check_cell_text_range(cell_para.text.chars().count(), char_offset, count)?;
+         crate::document_core::queries::memo_query::delete_text_at_keeping_memos(
+             cell_para,
+             char_offset,
+diff --git a/src/wasm_api.rs b/src/wasm_api.rs
+index ea22534..3dd619a 100644
+--- a/src/wasm_api.rs
++++ b/src/wasm_api.rs
+@@ -2031,7 +2031,14 @@ impl HwpDocument {
+ 
+     /// 표 셀 내부 문단에 텍스트를 삽입한다.
+     ///
+-    /// 반환값: JSON `{"ok":true,"charOffset":<new_offset>}`
++    /// `char_offset`은 셀 문단의 글자만 센다. 표·그림·필드 같은 컨트롤은 세지 않으므로
++    /// `getCellParagraphLength`가 돌려주는 값과 같은 단위다. 0부터 그 값(문단 끝)까지 받고,
++    /// 넘으면 문서를 바꾸지 않고 오류를 던진다. `insertTextInCellEx`, `insertTextInCellByPath`,
++    /// `deleteTextInCell`, `deleteTextInCellEx`, `deleteTextInCellByPath`도 같은 규칙이다
++    /// (삭제는 `char_offset + count`가 글자 수를 넘으면 오류).
++    ///
++    /// 반환값: JSON `{"ok":true,"charOffset":<new_offset>}`. `new_offset`은 넣은 글의 끝
++    /// (`char_offset` + 넣은 글자 수, 줄바꿈 정규화 뒤)이다.
+     #[wasm_bindgen(js_name = insertTextInCell)]
+     pub fn insert_text_in_cell(
+         &mut self,
+@@ -2187,6 +2194,9 @@ impl HwpDocument {
+ 
+     /// 표 셀 내부 문단에서 텍스트를 삭제한다.
+     ///
++    /// `char_offset`과 `count`는 글자만 센다(컨트롤 제외, `insertTextInCell` 설명 참고).
++    /// `char_offset + count`가 문단 글자 수를 넘으면 문서를 바꾸지 않고 오류를 던진다.
++    ///
+     /// 반환값: JSON `{"ok":true,"charOffset":<offset_after_delete>}`
+     #[wasm_bindgen(js_name = deleteTextInCell)]
+     pub fn delete_text_in_cell(
+@@ -2283,6 +2293,8 @@ impl HwpDocument {
+ 
+     // ─── 중첩 표 path 기반 편집 API ──────────────────────────
+ 
++    /// path로 고른 셀 문단에 텍스트를 삽입한다. offset 규칙은 `insertTextInCell`과 같다
++    /// (글자만 세고 컨트롤은 세지 않으며, 문단 끝을 넘으면 오류).
+     #[wasm_bindgen(js_name = insertTextInCellByPath)]
+     pub fn insert_text_in_cell_by_path_api(
+         &mut self,
+@@ -2303,6 +2315,7 @@ impl HwpDocument {
+         .map_err(|e| e.into())
+     }
+ 
++    /// path로 고른 셀 문단에서 텍스트를 삭제한다. 범위 규칙은 `deleteTextInCell`과 같다.
+     #[wasm_bindgen(js_name = deleteTextInCellByPath)]
+     pub fn delete_text_in_cell_by_path_api(
+         &mut self,
+diff --git a/src/wasm_api/tests.rs b/src/wasm_api/tests.rs
+index 0e53f94..49f6a8a 100644
+--- a/src/wasm_api/tests.rs
++++ b/src/wasm_api/tests.rs
+@@ -2164,6 +2164,41 @@ fn test_insert_text_in_cell() {
+     }
+ }
+ 
++/// 셀 글 offset은 글자만 센다. 끝(글자 수)까지는 받고, 넘으면 문서를 바꾸지 않고 오류를 낸다.
++#[test]
++fn cell_text_offset_past_end_is_rejected() {
++    let mut doc = create_doc_with_table();
++    let cell_text =
++        |doc: &HwpDocument| match doc.document.sections[0].paragraphs[0].controls.first() {
++            Some(Control::Table(table)) => table.cells[0].paragraphs[0].text.clone(),
++            _ => panic!("표 컨트롤을 찾을 수 없음"),
++        };
++    assert_eq!(cell_text(&doc), "셀A");
++
++    assert!(doc
++        .insert_text_in_cell_native(0, 0, 0, 0, 0, 3, "X")
++        .is_err());
++    assert!(doc
++        .insert_text_in_cell_by_path(0, 0, &[(0, 0, 0)], 3, "X")
++        .is_err());
++    assert!(doc.delete_text_in_cell_native(0, 0, 0, 0, 0, 3, 0).is_err());
++    assert!(doc.delete_text_in_cell_native(0, 0, 0, 0, 0, 1, 2).is_err());
++    assert!(doc
++        .delete_text_in_cell_by_path(0, 0, &[(0, 0, 0)], 2, 1)
++        .is_err());
++    assert_eq!(
++        cell_text(&doc),
++        "셀A",
++        "rejected edits must not change the cell"
++    );
++
++    let json = doc
++        .insert_text_in_cell_native(0, 0, 0, 0, 0, 2, "끝")
++        .expect("offset equal to the text length appends");
++    assert!(json.contains("\"charOffset\":3"));
++    assert_eq!(cell_text(&doc), "셀A끝");
++}
++
+ #[test]
+ fn issue2424_deferred_delete_preserves_immediate_schema_and_tracks_ime_revision() {
+     let mut immediate = create_doc_with_table();

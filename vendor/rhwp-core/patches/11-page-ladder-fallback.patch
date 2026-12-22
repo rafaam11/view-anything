@@ -1,0 +1,267 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: JinminKim <va-local@invalid>
+Date: Tue, 22 Dec 2026 18:38:10 +0900
+Subject: [PATCH 11/11] fix: keep the loaded page ladder when the matched one
+ reopens with other pages
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ src/document_core/commands/document.rs  |  52 ++++++++--
+ src/document_core/stored_page_ladder.rs | 129 ++++++++++++++++++++++++
+ 2 files changed, 170 insertions(+), 11 deletions(-)
+
+diff --git a/src/document_core/commands/document.rs b/src/document_core/commands/document.rs
+index 41edbf0..659a847 100644
+--- a/src/document_core/commands/document.rs
++++ b/src/document_core/commands/document.rs
+@@ -2835,12 +2835,23 @@ impl DocumentCore {
+             return crate::serializer::serialize_document(&self.document)
+                 .map_err(|e| HwpError::RenderError(e.to_string()));
+         }
+-        let mut snapshot = self.document.clone();
+-        Self::apply_managed_line_cache_updates(&mut snapshot, cache_updates);
+-        grown_table_heights::apply_grown_table_heights(&mut snapshot, &grown_tables);
+-        self.write_page_starts(&mut snapshot, &page_starts);
+-        self.write_page_ladder(&mut snapshot, &ladder_sections);
+-        self.writeback_reflowed_table_frames(&mut snapshot);
++        let snapshot = self.with_page_ladder_that_reopens(|write_ladder| {
++            let mut snapshot = self.document.clone();
++            Self::apply_managed_line_cache_updates(&mut snapshot, cache_updates.clone());
++            grown_table_heights::apply_grown_table_heights(&mut snapshot, &grown_tables);
++            self.write_page_starts(&mut snapshot, &page_starts);
++            let rewritten = if write_ladder {
++                self.write_page_ladder(&mut snapshot, &ladder_sections)
++            } else {
++                0
++            };
++            self.writeback_reflowed_table_frames(&mut snapshot);
++            Ok::<_, std::convert::Infallible>((snapshot, rewritten))
++        });
++        let snapshot = match snapshot {
++            Ok(snapshot) => snapshot,
++            Err(never) => match never {},
++        };
+         crate::serializer::serialize_document(&snapshot)
+             .map_err(|e| HwpError::RenderError(e.to_string()))
+     }
+@@ -3215,6 +3226,19 @@ impl DocumentCore {
+         &self,
+         storage: &S,
+     ) -> Result<HwpExportSnapshot, S::Error> {
++        let document = self.with_page_ladder_that_reopens(|write_ladder| {
++            self.lower_hwp_export_document(storage, write_ladder)
++        })?;
++        Ok(HwpExportSnapshot { document })
++    }
++
++    /// 저장 사본과 그 사본에서 고친 저장 쪽 사다리 줄 수. `write_ladder`가 거짓이면 사다리는
++    /// 편집 중인 문서 그대로다.
++    pub(crate) fn lower_hwp_export_document<S: crate::storage::Storage>(
++        &self,
++        storage: &S,
++        write_ladder: bool,
++    ) -> Result<(Document, usize), S::Error> {
+         use crate::document_core::converters::hwpx_to_hwp::try_convert_if_hwpx_source;
+ 
+         let grown_tables = self.grown_table_heights_with_storage(storage)?;
+@@ -3223,7 +3247,11 @@ impl DocumentCore {
+         Self::apply_managed_line_cache_updates(&mut snapshot, cache_updates);
+         grown_table_heights::apply_grown_table_heights(&mut snapshot, &grown_tables);
+         self.write_page_starts(&mut snapshot, &self.shifted_page_starts());
+-        self.write_page_ladder(&mut snapshot, &self.page_ladder_sections());
++        let rewritten = if write_ladder {
++            self.write_page_ladder(&mut snapshot, &self.page_ladder_sections())
++        } else {
++            0
++        };
+         self.writeback_reflowed_table_frames_with_storage(&mut snapshot, storage)?;
+         let _report = try_convert_if_hwpx_source(&mut snapshot, self.source_format, storage)?;
+         super::header_footer_ops::lower_header_footer_field_markers(
+@@ -3232,7 +3260,7 @@ impl DocumentCore {
+             false,
+         );
+         Self::refresh_doc_info_raw_cache(&mut snapshot, storage)?;
+-        Ok(HwpExportSnapshot { document: snapshot })
++        Ok((snapshot, rewritten))
+     }
+     /// HWPX 출처 IR 을 HWP 호환 형태로 변환 후 HWP 5.0 CFB 바이너리로 직렬화한다 (#178).
+     ///
+@@ -3324,8 +3352,9 @@ impl DocumentCore {
+ 
+     /// 어댑터 적용 + 직렬화 + 자기 재로드 검증을 한 번에 수행한다 (#178 Stage 6).
+     ///
+-    /// 명시 호출 전용. 운영 경로 (`export_hwp_with_adapter`) 는 검증 비용을 부담하지 않으며,
+-    /// 진단·테스트·사용자 경고가 필요한 경우에만 본 함수 사용.
++    /// 명시 호출 전용. 진단·테스트·사용자 경고가 필요한 경우에만 본 함수 사용.
++    /// 운영 경로 (`export_hwp_with_adapter`) 는 쪽 경계 줄을 고친 문서만 쪽 수를 확인하고
++    /// (`with_page_ladder_that_reopens`) 결과를 보고하지 않는다.
+     ///
+     /// ## 검증 항목
+     ///
+@@ -3337,7 +3366,8 @@ impl DocumentCore {
+     /// ## 비용
+     ///
+     /// 1회 paginate + 1회 직렬화 + 1회 from_bytes (paginate 포함). 작은 문서 ~수 ms,
+-    /// 큰 문서 수백 ms 가능.
++    /// 큰 문서 수백 ms 가능. 쪽 경계 줄을 고친 문서는 저장 사본을 고르느라 직렬화와
++    /// from_bytes 를 최대 2회씩 더 한다.
+     pub fn serialize_hwp_with_verify(&self) -> Result<HwpExportVerification, HwpError> {
+         let page_count_before = self.page_count();
+         let bytes = self.export_hwp_with_adapter()?;
+diff --git a/src/document_core/stored_page_ladder.rs b/src/document_core/stored_page_ladder.rs
+index b0a4eff..fb09bf5 100644
+--- a/src/document_core/stored_page_ladder.rs
++++ b/src/document_core/stored_page_ladder.rs
+@@ -76,6 +76,36 @@ impl DocumentCore {
+         written
+     }
+ 
++    /// 사다리를 맞춘 저장 사본을 고른다. 다시 연 쪽 수가 지금과 다르고 맞추지 않은 사본은
++    /// 같으면 맞추지 않은 사본을 쓴다. 둘 다 다르면 맞춘 사본을 쓴다.
++    ///
++    /// 다시 연 문서의 조판이 편집 중 조판과 모든 줄에서 같지는 않아, 옮긴 경계가 오히려 쪽
++    /// 수를 바꾸는 문서가 있다(issue7198 `156403546`: 22쪽을 23쪽으로 다시 연다).
++    /// `build(사다리를 맞출지)`는 저장 사본과 고친 줄 수를 돌려준다. 고친 줄이 없으면 두 사본이
++    /// 같으므로 다시 열어 보지 않는다.
++    pub(crate) fn with_page_ladder_that_reopens<E>(
++        &self,
++        build: impl Fn(bool) -> Result<(Document, usize), E>,
++    ) -> Result<Document, E> {
++        let (matched, rewritten) = build(true)?;
++        if rewritten == 0 || self.reopens_with_current_page_count(&matched) {
++            return Ok(matched);
++        }
++        let (loaded, _) = build(false)?;
++        Ok(if self.reopens_with_current_page_count(&loaded) {
++            loaded
++        } else {
++            matched
++        })
++    }
++
++    fn reopens_with_current_page_count(&self, document: &Document) -> bool {
++        crate::serializer::serialize_document(document)
++            .ok()
++            .and_then(|bytes| DocumentCore::from_bytes(&bytes).ok())
++            .is_some_and(|reopened| reopened.page_count() == self.page_count())
++    }
++
+     /// 불러올 때와 줄 사다리가 다른 문단 구간 `[첫 문단, 손대지 않은 꼬리의 시작)`.
+     /// 같으면 `None`. 불러올 때 지문이 없으면 구역 전체를 바뀐 것으로 본다.
+     fn changed_ladder(&self, section_idx: usize) -> Option<Range<usize>> {
+@@ -433,6 +463,7 @@ fn shift_lines(para: &mut Paragraph, lines: Range<usize>, delta: i32) {
+ mod tests {
+     use super::{rewritten_last_vpos, Role};
+     use crate::document_core::DocumentCore;
++    use crate::model::document::Document;
+     use crate::model::paragraph::{LineSeg, Paragraph};
+     use crate::renderer::pagination::PageItem;
+ 
+@@ -517,6 +548,104 @@ mod tests {
+         }
+     }
+ 
++    fn insert_at_paragraph_end(path: &str, paragraph: usize, text: &str) -> DocumentCore {
++        let mut core = DocumentCore::from_bytes(&sample(path)).unwrap();
++        let end = core.document.sections[0].paragraphs[paragraph]
++            .text
++            .chars()
++            .count();
++        core.insert_text_native(0, paragraph, end, text).unwrap();
++        core
++    }
++
++    /// 사다리를 맞춘 사본과 맞추지 않은 사본을 다시 연 쪽 수.
++    fn reopened_page_counts(core: &DocumentCore) -> (u32, u32) {
++        let count = |write_ladder| {
++            let Ok((document, _)) =
++                core.lower_hwp_export_document(&crate::storage::Unbounded, write_ladder);
++            let bytes = crate::serializer::serialize_document(&document).unwrap();
++            DocumentCore::from_bytes(&bytes).unwrap().page_count()
++        };
++        (count(true), count(false))
++    }
++
++    /// 맞춘 사다리가 다시 연 쪽 수를 바꾸면 맞추지 않은 사본을 쓰고, 맞춰야 쪽 수가 같은
++    /// 문서는 맞춘 사본을 쓴다. 두 HWP 저장 경로가 같은 사본을 고른다.
++    #[test]
++    fn the_export_uses_the_ladder_that_reopens_with_the_edited_page_count() {
++        let long = format!("{}끝", "가나다라마바사 ".repeat(40));
++        let cases = [
++            (
++                "issue7198/156403546_negative_spacing_host_after_table.hwp",
++                1,
++                long.as_str(),
++                false,
++            ),
++            (
++                "issue6882/synth_cell_enter_table_growth.hwp",
++                1,
++                "가나다",
++                false,
++            ),
++            ("hwp_table_test.hwp", 0, long.as_str(), true),
++        ];
++        for (path, paragraph, text, matched_wins) in cases {
++            let core = insert_at_paragraph_end(path, paragraph, text);
++            let pages = core.page_count();
++            let (matched, loaded) = reopened_page_counts(&core);
++            assert_eq!(
++                (matched == pages, loaded == pages),
++                (matched_wins, !matched_wins),
++                "{path}: 편집 {pages}쪽, 맞춘 사본 {matched}쪽, 맞추지 않은 사본 {loaded}쪽"
++            );
++            for bytes in [
++                core.export_hwp_with_adapter_snapshot().unwrap(),
++                core.export_hwp_native().unwrap(),
++            ] {
++                let reopened = DocumentCore::from_bytes(&bytes).unwrap();
++                assert_eq!(reopened.page_count(), pages, "{path}");
++            }
++        }
++    }
++
++    /// 두 사본 모두 다시 연 쪽 수가 다르면 맞춘 사본을 쓴다.
++    #[test]
++    fn the_matched_ladder_is_kept_when_neither_copy_reopens_with_the_page_count() {
++        let open = |path| DocumentCore::from_bytes(&sample(path)).unwrap();
++        let core = open("issue7198/156403546_negative_spacing_host_after_table.hwp");
++        let matched = open("hwp_table_test.hwp");
++        let loaded = open("issue6882/synth_cell_enter_table_growth.hwp");
++        assert_ne!(matched.page_count(), core.page_count());
++        assert_ne!(loaded.page_count(), core.page_count());
++        let texts = |document: &Document| -> Vec<String> {
++            let paragraphs = &document.sections[0].paragraphs;
++            paragraphs.iter().map(|para| para.text.clone()).collect()
++        };
++        assert_ne!(texts(&matched.document), texts(&loaded.document));
++
++        let Ok(chosen) = core.with_page_ladder_that_reopens(|write_ladder| {
++            let copy = if write_ladder { &matched } else { &loaded };
++            Ok::<_, std::convert::Infallible>((copy.document.clone(), 1))
++        });
++        assert_eq!(texts(&chosen), texts(&matched.document));
++    }
++
++    /// 고친 줄이 없으면 두 사본이 같으므로 사본을 한 번만 만든다.
++    #[test]
++    fn an_unchanged_ladder_builds_one_copy() {
++        let open = |path| DocumentCore::from_bytes(&sample(path)).unwrap();
++        let core = open("issue7198/156403546_negative_spacing_host_after_table.hwp");
++        // 다시 열어 봤다면 쪽 수가 달라 둘째 사본을 만들었을 문서를 돌려준다.
++        let other = open("hwp_table_test.hwp");
++        assert_ne!(other.page_count(), core.page_count());
++        let builds = std::cell::RefCell::new(Vec::new());
++        let Ok(_) = core.with_page_ladder_that_reopens(|write_ladder| {
++            builds.borrow_mut().push(write_ladder);
++            Ok::<_, std::convert::Infallible>((other.document.clone(), 0))
++        });
++        assert_eq!(*builds.borrow(), [true]);
++    }
++
+     /// 쪽 원점으로 옮기면 그 쪽이 짧아져 다음 쪽의 저장 되감김을 다시 열 때 따르지 않게 되는
+     /// 쪽은 옮기지 않는다. 옮기면 다시 열 때 쪽이 하나 늘었다.
+     #[test]
+-- 
+2.52.0.windows.1
+

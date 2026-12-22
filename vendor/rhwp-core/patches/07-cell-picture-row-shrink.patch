@@ -1,0 +1,358 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: JinminKim <va-local@invalid>
+Date: Wed, 9 Dec 2026 19:23:22 +0900
+Subject: [PATCH 7/7] fix: follow declared cell height changes in the edit
+ floor and tac host line
+
+A cell picture turned treat-as-char shrinks its cell to fit, and a cell height edit can shrink or grow a row. The edit-session measure floor kept the old row height, so the edited document drew the old table while a reopened copy drew the new one, and the tac table's stored host line kept the old table band, so later tables snapped to other pages after save. setCellPicturePropertiesByPath and setCellProperties now lower the floor of shrunk rows to the new declared height and resize the owned host line with the table height.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../commands/object_ops/table.rs              |  15 +++
+ src/document_core/commands/table_ops.rs       |   5 +
+ src/document_core/tac_host_rows.rs            | 119 +++++++++++++++++-
+ .../issue_8556_insert_picture_in_cell.rs      | 104 +++++++++++++++
+ 4 files changed, 240 insertions(+), 3 deletions(-)
+
+diff --git a/src/document_core/commands/object_ops/table.rs b/src/document_core/commands/object_ops/table.rs
+index b41d5bd..d7d068b 100644
+--- a/src/document_core/commands/object_ops/table.rs
++++ b/src/document_core/commands/object_ops/table.rs
+@@ -1786,6 +1786,13 @@ impl DocumentCore {
+         if tac_toggled {
+             self.migrate_cell_picture_tac(section_idx, parent_para_idx, &path, inner_control_idx)?;
+         }
++        // 칸 높이 맞춤이 표 선언을 바꾸면 편집 측정 하한과 본문 저장 줄을 따라 맞춘다.
++        let declared_before = match path.as_slice() {
++            [(table_ctrl_idx, _, _)] => self
++                .declared_table_size(section_idx, parent_para_idx, *table_ctrl_idx)
++                .map(|size| (*table_ctrl_idx, size)),
++            _ => None,
++        };
+         let section = &mut self.document.sections[section_idx];
+         Self::clamp_direct_owner_cell_picture_offsets(
+             section,
+@@ -1802,6 +1809,14 @@ impl DocumentCore {
+             inner_control_idx,
+         )?;
+         section.raw_stream = None;
++        if let Some((table_ctrl_idx, before)) = declared_before {
++            self.follow_declared_table_resize(
++                section_idx,
++                parent_para_idx,
++                table_ctrl_idx,
++                &before,
++            );
++        }
+         self.recompose_section(section_idx);
+         self.paginate_if_needed();
+         self.invalidate_page_tree_cache();
+diff --git a/src/document_core/commands/table_ops.rs b/src/document_core/commands/table_ops.rs
+index d56cfb8..3b35fd0 100644
+--- a/src/document_core/commands/table_ops.rs
++++ b/src/document_core/commands/table_ops.rs
+@@ -1287,6 +1287,8 @@ impl DocumentCore {
+         cell_idx: usize,
+         json: &str,
+     ) -> Result<String, HwpError> {
++        // 칸 높이를 바꾸면 편집 측정 하한과 본문 저장 줄을 새 선언에 맞춘다.
++        let declared_before = self.declared_table_size(section_idx, parent_para_idx, control_idx);
+         let parsed: serde_json::Value =
+             serde_json::from_str(json).unwrap_or(serde_json::Value::Null);
+         let obj = parsed.as_object();
+@@ -1668,6 +1670,9 @@ impl DocumentCore {
+         let border_paint_undo_id =
+             self.commit_border_paint_plan((section_idx, parent_para_idx, control_idx), paint_plan);
+         self.document.sections[section_idx].raw_stream = None;
++        if let Some(before) = declared_before {
++            self.follow_declared_table_resize(section_idx, parent_para_idx, control_idx, &before);
++        }
+         self.recompose_section(section_idx);
+         self.paginate_if_needed();
+ 
+diff --git a/src/document_core/tac_host_rows.rs b/src/document_core/tac_host_rows.rs
+index 5d535a7..5ceae15 100644
+--- a/src/document_core/tac_host_rows.rs
++++ b/src/document_core/tac_host_rows.rs
+@@ -9,6 +9,7 @@ use crate::document_core::DocumentCore;
+ use crate::model::control::Control;
+ use crate::model::document::Document;
+ use crate::model::paragraph::{LineSeg, Paragraph};
++use crate::model::table::Table;
+ use crate::renderer::composer::paragraph_flow_end;
+ use crate::renderer::layout::control_line_seg_index;
+ use crate::renderer::pagination::{PageContent, PageItem};
+@@ -131,12 +132,109 @@ impl DocumentCore {
+         }
+     }
+ 
++    /// 본문 문단에 바로 놓인 표의 선언 크기(표 높이, 행별 선언 높이).
++    pub(crate) fn declared_table_size(
++        &self,
++        section_idx: usize,
++        para_idx: usize,
++        control_idx: usize,
++    ) -> Option<DeclaredTableSize> {
++        let para = self
++            .document
++            .sections
++            .get(section_idx)?
++            .paragraphs
++            .get(para_idx)?;
++        let Some(Control::Table(table)) = para.controls.get(control_idx) else {
++            return None;
++        };
++        Some(DeclaredTableSize {
++            height: table.common.height,
++            rows: declared_rows(table),
++        })
++    }
++
++    /// 명령이 칸 선언 높이를 바꾼 표(셀 그림 맞춤 등)를 편집 측정과 본문 저장 줄에 맞춘다.
++    /// 편집 재측정은 로드 시점 행 배분을 행별 하한으로 두므로, 선언이 줄어든 행은 그 하한을
++    /// 새 선언으로 내린다. 그대로 두면 메모리는 옛 행 높이로 그리고 다시 연 문서는 새 선언으로
++    /// 그려 뒤 내용의 자리가 갈린다. 글자처럼 취급 표의 저장 줄이 옛 표 높이를 담고 있으면
++    /// 내용으로 표가 자랄 때와 같은 규칙으로 줄과 뒤 흐름을 새 높이에 맞춘다.
++    pub(crate) fn follow_declared_table_resize(
++        &mut self,
++        section_idx: usize,
++        para_idx: usize,
++        control_idx: usize,
++        before: &DeclaredTableSize,
++    ) {
++        let Some(after) = self.declared_table_size(section_idx, para_idx, control_idx) else {
++            return;
++        };
++        if after.rows.len() == before.rows.len() {
++            let dpi = self.dpi;
++            if let Some(measured) =
++                self.measured_sections
++                    .get_mut(section_idx)
++                    .and_then(|section| {
++                        section
++                            .tables
++                            .iter_mut()
++                            .find(|t| t.para_index == para_idx && t.control_index == control_idx)
++                    })
++            {
++                if measured.row_heights.len() == after.rows.len() {
++                    let floor = measured
++                        .baseline_row_heights
++                        .get_or_insert_with(|| measured.row_heights.clone());
++                    for ((floor, &old), &new) in floor.iter_mut().zip(&before.rows).zip(&after.rows)
++                    {
++                        if new < old {
++                            *floor = floor.min(crate::renderer::hwpunit_to_px(new as i32, dpi));
++                        }
++                    }
++                }
++            }
++        }
++        if after.height != before.height {
++            self.resize_tac_host_row(
++                section_idx,
++                para_idx,
++                control_idx,
++                i64::from(before.height),
++                i64::from(after.height),
++            );
++        }
++    }
++
+     fn sync_tac_host_row(
+         &mut self,
+         section_idx: usize,
+         para_idx: usize,
+         control_idx: usize,
+         measured_px: f64,
++    ) -> bool {
++        let Some(Control::Table(table)) = self
++            .document
++            .sections
++            .get(section_idx)
++            .and_then(|section| section.paragraphs.get(para_idx))
++            .and_then(|para| para.controls.get(control_idx))
++        else {
++            return false;
++        };
++        let declared = i64::from(table.common.height);
++        let content = i64::from(px_to_hwpunit(measured_px, self.dpi));
++        self.resize_tac_host_row(section_idx, para_idx, control_idx, declared, content)
++    }
++
++    /// 저장 줄이 `declared` 높이의 표를 소유하면 표 높이와 그 줄을 `content`로 맞추고 뒤
++    /// 흐름을 같은 차이만큼 옮긴다. 바꾼 것이 있으면 true다.
++    fn resize_tac_host_row(
++        &mut self,
++        section_idx: usize,
++        para_idx: usize,
++        control_idx: usize,
++        declared: i64,
++        content: i64,
+     ) -> bool {
+         let Some(para) = self
+             .document
+@@ -149,7 +247,7 @@ impl DocumentCore {
+         let Some(Control::Table(table)) = para.controls.get(control_idx) else {
+             return false;
+         };
+-        if !table.common.treat_as_char || table.caption.is_some() || table.common.height == 0 {
++        if !table.common.treat_as_char || table.caption.is_some() || declared == 0 {
+             return false;
+         }
+         // 표 외곽 상자 전체가 그 줄의 글자 높이일 때만 표가 그 저장 줄을 소유한다.
+@@ -159,7 +257,6 @@ impl DocumentCore {
+         let Some(seg) = para.line_segs.get(row) else {
+             return false;
+         };
+-        let declared = i64::from(table.common.height);
+         let old_band =
+             declared + i64::from(table.outer_margin_top) + i64::from(table.outer_margin_bottom);
+         if seg.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0
+@@ -167,7 +264,6 @@ impl DocumentCore {
+         {
+             return false;
+         }
+-        let content = i64::from(px_to_hwpunit(measured_px, self.dpi));
+         let delta = content - declared;
+         if delta.abs() <= ROUNDING_HU || content <= 0 {
+             return false;
+@@ -213,6 +309,23 @@ impl DocumentCore {
+     }
+ }
+ 
++/// 명령 전후로 비교하는 표 선언 크기(HWPUNIT).
++pub(crate) struct DeclaredTableSize {
++    height: u32,
++    rows: Vec<u32>,
++}
++
++/// 행마다 그 행에만 걸친 칸의 가장 큰 선언 높이. 측정은 이 값을 행 높이 하한으로 쓴다.
++fn declared_rows(table: &Table) -> Vec<u32> {
++    let mut rows = vec![0u32; usize::from(table.row_count)];
++    for cell in table.cells.iter().filter(|cell| cell.row_span == 1) {
++        if let Some(row) = rows.get_mut(usize::from(cell.row)) {
++            *row = (*row).max(cell.height);
++        }
++    }
++    rows
++}
++
+ /// `from` 문단부터 같은 저장 흐름의 문단 vpos를 `delta`만큼 옮기고 옮긴 문단을 돌려준다.
+ /// 쪽·단 시작으로 vpos가 앞 문단 끝보다 작아지는 문단부터는 저장 좌표를 그대로 둔다.
+ pub(super) fn shift_following(
+diff --git a/tests/cases/issue_8556_insert_picture_in_cell.rs b/tests/cases/issue_8556_insert_picture_in_cell.rs
+index 2bda275..3a0d659 100644
+--- a/tests/cases/issue_8556_insert_picture_in_cell.rs
++++ b/tests/cases/issue_8556_insert_picture_in_cell.rs
+@@ -324,6 +324,110 @@ fn treat_as_char_toggle_relayouts_the_cell_line_like_a_text_edit() {
+     }
+ }
+ 
++/// 첫 쪽에서 그 글자를 그린 y(px).
++fn text_y(core: &DocumentCore, ch: &str) -> f64 {
++    let svg = core.render_page_svg_native(0).expect("첫 쪽 SVG");
++    let end = svg
++        .find(&format!(">{ch}</text>"))
++        .unwrap_or_else(|| panic!("그린 {ch}"));
++    let start = svg[..end].rfind("<text").expect("text 태그");
++    let y = svg[start..end].split(" y=\"").nth(1).expect("글자 y");
++    y[..y.find('"').unwrap()].parse().unwrap()
++}
++
++/// (표가 놓인 본문 저장 줄의 글자 높이, 표 외곽 상자 높이).
++fn host_band(core: &DocumentCore) -> (i32, i32) {
++    let para = core.document().sections[0]
++        .paragraphs
++        .iter()
++        .find(|p| p.controls.iter().any(|c| matches!(c, Control::Table(_))))
++        .expect("표 문단");
++    let table = para
++        .controls
++        .iter()
++        .find_map(|c| match c {
++            Control::Table(t) => Some(t),
++            _ => None,
++        })
++        .unwrap();
++    (
++        para.line_segs[0].text_height,
++        table.common.height as i32
++            + i32::from(table.outer_margin_top)
++            + i32::from(table.outer_margin_bottom),
++    )
++}
++
++/// 칸 그림의 글자처럼 취급 맞춤이 칸 선언 높이를 줄이면 편집 중인 문서도 줄어든 행으로
++/// 그리고, 표가 놓인 저장 줄은 새 표 높이를 담는다. 0.9.1 은 편집 측정 하한이 옛 행 높이를
++/// 붙잡아 메모리는 뒤 문단을 옛 자리에 두고, 저장 줄도 옛 높이로 남아 다시 연 문서가 뒤
++/// 문단을 다른 자리에 그렸다(양식 채우기의 그림 칸 뒤 쪽 어긋남).
++#[test]
++fn shrinking_cell_picture_row_draws_alike_before_and_after_save() {
++    // 빈 문단 0 에 글자처럼 취급 표(양식의 그림 칸 표와 같은 꼴), 문단 1 에 "끝".
++    let mut seed = DocumentCore::new_empty();
++    seed.create_blank_document_native().unwrap();
++    seed.insert_text_native(0, 0, 0, "끝").unwrap();
++    seed.split_paragraph_native(0, 0, 0, None).unwrap();
++    let created: serde_json::Value = serde_json::from_str(
++        &seed
++            .create_table_ex_native(0, 0, 0, 2, 1, true, None, None)
++            .unwrap(),
++    )
++    .unwrap();
++    let para = created["paraIdx"].as_u64().unwrap() as usize;
++    let control = created["controlIdx"].as_u64().unwrap() as usize;
++    seed.set_cell_properties_native(0, para, control, 0, r#"{"height":18545}"#)
++        .unwrap();
++    seed.insert_text_in_cell_native(0, para, control, 1, 0, 0, "가나다")
++        .unwrap();
++    // 저장본을 다시 열어 편집 측정 하한이 걸리는 원본 구역으로 시작한다.
++    let mut core = DocumentCore::from_bytes(&seed.export_hwp_native().unwrap()).unwrap();
++    let (band, table) = host_band(&core);
++    assert_eq!(band, table, "저장 줄이 표를 소유한다");
++    let before = text_y(&core, "끝");
++
++    let inserted = core
++        .insert_picture_in_cell_native(
++            0,
++            para,
++            0,
++            &[(control, 0, 0)],
++            &PNG,
++            5000,
++            3000,
++            1,
++            1,
++            "png",
++            "그림",
++            None,
++            None,
++        )
++        .unwrap();
++    let pic = serde_json::from_str::<serde_json::Value>(&inserted).unwrap()["controlIdx"]
++        .as_u64()
++        .unwrap() as usize;
++    let path = format!(r#"[{{"controlIndex":{control},"cellIndex":0,"cellParaIndex":0}}]"#);
++    core.set_cell_picture_properties_by_path_native(0, para, &path, pic, r#"{"treatAsChar":true}"#)
++        .unwrap();
++
++    let edited = text_y(&core, "끝");
++    assert!(
++        edited < before - 100.0,
++        "줄어든 행만큼 올라온다: {before} → {edited}"
++    );
++    let (band, table) = host_band(&core);
++    assert_eq!(band, table, "저장 줄이 새 표 높이를 담는다");
++
++    let reopened = DocumentCore::from_bytes(&core.export_hwp_native().unwrap()).unwrap();
++    assert!(
++        (text_y(&reopened, "끝") - edited).abs() < 0.5,
++        "다시 연 뒤 {} ≠ 편집 중 {edited}",
++        text_y(&reopened, "끝")
++    );
++    assert_eq!(host_band(&reopened), (band, table));
++}
++
+ fn cell_para(core: &DocumentCore) -> &rhwp::model::paragraph::Paragraph {
+     let table = core.document().sections[0]
+         .paragraphs

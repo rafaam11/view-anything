@@ -104,7 +104,7 @@ VS Code로 md를 보면 무겁고, 미리보기를 따로 켜야 하고, 렌더�
   - http(s)·mailto 링크
 
   암호·DRM 문서는 거절 문구만 보여 준다. 찾기·탐색 창은 1차 범위 밖이다. 편집은 보기 화면이 아니라 `편집` 버튼으로 들어가는 편집 모드가 맡으며 [2026-12-02-hwp-editing-design.md](2026-12-02-hwp-editing-design.md)에서 따로 정한다(v0.20.0). 아래 서술은 보기 화면 기준이다.
-- **엔진**: 레이아웃을 재현해야 하므로 `@rhwp/core`(MIT, Rust→wasm)를 0.9.1로 정확히 고정해 쓴다.
+- **엔진**: 레이아웃을 재현해야 하므로 `@rhwp/core`(MIT, Rust→wasm)를 v0.9.1 소스에 고정해 쓴다. v0.25.0까지는 npm 정식판 0.9.1을 받았고, v0.26.0부터는 0.9.1 소스에 앱 패치를 얹어 직접 빌드한 `vendor/rhwp-core/rhwp-core-0.9.1-va.1.tgz`를 받는다(아래 갱신 점검 목록 1단계).
   - wasm 26.6MB와 glue 574KB는 hwp 파일을 열 때만 로드한다.
   - rhwp를 import하는 파일은 `src/office/hwp/engine.ts` 하나다. 이 파일은 Node 테스트에서 실제 wasm으로 돈다.
 - **워커**: 메인 CSP의 `connect-src`에 `'self'`가 없어서 메인 스레드는 번들 안의 wasm을 fetch할 수 없다. 그래서 occt처럼 모듈 워커(`engine.worker.ts`)가 `?url`로 wasm을 받아 `init({ module_or_path })`를 호출한다.
@@ -171,7 +171,7 @@ VS Code로 md를 보면 무겁고, 미리보기를 따로 켜야 하고, 렌더�
   | md 청크 | 704KiB |
 - **설치 크기**: NSIS 설치 파일이 약 9.6MB 늘었다(v0.18.0 릴리스 10.56MB → 20.17MB, 2026-11-30). 중단 기준(15MB) 안이다. 기준 파일은 CI(Rust 1.99.0) 산출물이고 비교 대상은 로컬 Rust 1.93.1 빌드다. deb·AppImage 증가분은 CI 산출물로 확인한다.
 - **rhwp를 올릴 때 점검**:
-  1. `npm install --save-exact @rhwp/core@X`를 실행한다. `tests/hwp-notices.test.ts`의 버전을 고치고, `LICENSE`·`notices/`를 `public/licenses/rhwp/`에 다시 복사한다(추가·삭제 포함).
+  1. 엔진은 npm이 아니라 `vendor/rhwp-core/`의 tgz(v0.9.1에 앱 패치를 얹어 직접 빌드, v0.26.0부터)로 받는다. 새 원본으로 옮길 때는 `vendor/rhwp-core/UPSTREAM`을 바꾸고 `patches/`가 모두 적용되는지 `node scripts/build-rhwp-core.mjs --check`로 본다. 상류가 같은 수정을 넣었으면 그 패치를 빼고, 패치가 하나도 남지 않으면 npm 정식판(`npm install --save-exact @rhwp/core@X`)으로 돌아간다. 빌드는 `node scripts/build-rhwp-core.mjs`(Rust 1.93.1, wasm-pack 0.15.0)이고, `scripts/build-rhwp-core.mjs`의 `VERSION`과 `PATCH.md`의 SHA-256, `package.json`의 `file:` 경로를 함께 고친 뒤 `npm install`한다. `tests/hwp-notices.test.ts`의 버전을 고치고, `LICENSE`·`notices/`를 `public/licenses/rhwp/`에 다시 복사한다(추가·삭제 포함).
   2. `npm test -- hwp`를 실행한다.
      - 어휘 검사(`hwp-sanitize`)가 실패하면 새 요소·속성이 무엇을 할 수 있는지 검토한 뒤에만 허용 목록에 넣는다.
      - 오류 분류(`classifyError`의 문자열), `print` 프로필의 링크 덮개, `getPageTextLayout`의 run 필드, 쪽 크기 단위를 확인한다.
