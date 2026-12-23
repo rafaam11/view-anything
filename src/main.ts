@@ -18,6 +18,7 @@ import { addRecent, removeRecent } from "./recent";
 import { OPEN_PATH_EVENT, recentList, type OpenPathDetail } from "./ui/recent-menu";
 import { textButton } from "./ui/icons";
 import { errorMessage } from "./ui/strings";
+import { openAs } from "./view-mode";
 
 const app = document.getElementById("app")!;
 initializeUpdateInput();
@@ -79,7 +80,7 @@ async function show() {
   /** Any file can still be looked at as text; the unsupported and the failed screens both offer it. */
   const textFallback = (path: string) => {
     const text = textButton("이 파일을 텍스트로 열기");
-    text.onclick = () => { location.search = "?file=" + encodeURIComponent(path) + "&text=1"; };
+    text.onclick = () => openAs(path, true);
     app.querySelector(".empty")!.append(actions(text));
   };
   if (!load) {

@@ -71,6 +71,7 @@ Markdown(읽기 + Typora식 WYSIWYG 편집), 3D(STEP/IGES/STL/OBJ/PLY/glTF/GLB, 
 - 읽기 장식: 알림 상자는 `render.ts`의 `rehypeAlerts`로 sanitize 뒤에 만든다. 저장 splice와 공유하는 `mdProcessor`는 건드리지 않는다. 코드 복사 버튼은 `decorate.ts`가 `pre` 바깥에 두고, 텍스트는 Rust `copy_text`로 쓴다.
 - 파일 변경 반영: `file-watch.ts`가 `file_stat`을 1초마다 폴링한다. 경로 기준이라 rename 교체와 네트워크·동기화 폴더에서 안정적이고 의존성이 늘지 않는다. 숨겨진 창은 쉬고, 편집·작업 진행·본문 선택 중에는 기준값을 갱신하지 않아 끝난 뒤 다시 시도한다. 다시 그릴지는 `reloadIfChanged`의 바이트 비교가 판정한다.
 - `render(true)`는 새 DOM을 화면 밖에서 완성(Mermaid, 이미지 최대 1.5초)한 뒤 교체하고, 준비 중 사용자가 옮긴 위치로 스크롤을 복원한다. 최초 표시와 읽기 복귀는 시작 속도를 위해 바로 그린다.
+- 원문 보기: 보기 메뉴의 `원문 텍스트로 보기`는 같은 창에서 텍스트 뷰어로, 텍스트 뷰어의 `Markdown으로 보기`(md·markdown만)는 다시 Markdown 뷰어로 연다. 두 보기를 오가는 주소는 `src/view-mode.ts`의 `openAs` 하나가 만들고 `#제목`을 버려 맨 위부터 보여 준다. 이 파일은 뷰어 모듈을 import하지 않는다.
 
 ## 이미지·데이터
 - 최근 파일은 `src/recent.ts`(localStorage `va.recent.v1`, 20개)와 `src/ui/recent-menu.ts`가 빈 창과 파일 메뉴에 표시하고, 열기는 `va:open-path` 이벤트로 main.ts의 드롭 라우팅을 탄다.

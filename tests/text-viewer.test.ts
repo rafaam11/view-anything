@@ -11,6 +11,8 @@ const { platform } = vi.hoisted(() => ({ platform: {
 } }));
 vi.mock("../src/platform", () => ({ platform }));
 vi.mock("../src/update/guard", () => ({ registerUpdateGuard: vi.fn() }));
+const { openAs } = vi.hoisted(() => ({ openAs: vi.fn() }));
+vi.mock("../src/view-mode", async (importOriginal) => ({ ...await importOriginal<typeof import("../src/view-mode")>(), openAs }));
 import viewer from "../src/text/viewer";
 const settle = async () => { for (let i = 0; i < 5; i++) await new Promise(r => setTimeout(r, 0)); };
 const button = (text: string) => [...document.querySelectorAll("button")].find(b => (b.querySelector(".va3d-menu-label")?.textContent ?? b.textContent) === text)!;
@@ -161,4 +163,41 @@ test("Ctrl+F opens the shared find bar; results show in its count and Esc closes
   input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
   expect(bar.hidden).toBe(true);
   expect(bar.querySelector(".va-find-count")!.textContent).toBe("");
+});
+
+const openNote = async () => { document.body.replaceChildren(); await viewer.mount(document.body, "note.md"); };
+test("only markdown files offer the way back", async () => {
+  expect(button("Markdown으로 보기")).toBeUndefined();
+  await openNote();
+  expect(button("Markdown으로 보기")).toBeDefined();
+});
+test("a markdown source opens read-only without colours", async () => {
+  await openNote();
+  expect(source().readOnly).toBe(true);
+  expect(source().value).toBe("한글\nline\n");
+  expect(document.querySelector<HTMLElement>(".text-stack")!.dataset.highlight).toBeUndefined();
+});
+test("cancelling the switch keeps the edits", async () => {
+  await openNote();
+  button("편집").click(); await settle(); edit("mine\n");
+  button("Markdown으로 보기").click(); await settle();
+  expect(platform.confirmDiscard).toHaveBeenCalledTimes(1);
+  expect(openAs).not.toHaveBeenCalled();
+  expect(source().value).toBe("mine\n");
+  expect(source().readOnly).toBe(false);
+});
+test("an approved switch is not blocked again", async () => {
+  await openNote();
+  button("편집").click(); await settle(); edit("mine\n");
+  platform.confirmDiscard.mockResolvedValueOnce(true);
+  // The browser asks as soon as the address changes, while the switch itself is still running.
+  let blocked: boolean | null = null;
+  openAs.mockImplementationOnce(() => {
+    const leave = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(leave);
+    blocked = leave.defaultPrevented;
+  });
+  button("Markdown으로 보기").click(); await settle();
+  expect(openAs.mock.calls).toEqual([["note.md", false]]);
+  expect(blocked).toBe(false);
 });

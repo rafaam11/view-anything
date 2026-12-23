@@ -20,6 +20,7 @@ import { applyPreferences, DEFAULTS, preferences } from "../settings/preferences
 import { addCodeCopyButtons, imagesReady } from "./decorate";
 import { addSectionFolds, foldAll, REVEAL, requestReveal, reveal } from "./fold";
 import { watchFile } from "../file-watch";
+import { openAs } from "../view-mode";
 import { createFind } from "./find";
 import { createWheelStepper, sizeShortcut, stepMdSize } from "./font-size";
 
@@ -163,6 +164,8 @@ return {
       { label: "글자 크게", shortcut: "Ctrl+=", run: () => changeSize(1) },
       { label: "글자 작게", shortcut: "Ctrl+-", run: () => changeSize(-1) },
       { label: "글자 크기 원래대로", shortcut: "Ctrl+0", run: () => changeSize(0) },
+      { separator: true },
+      { label: "원문 텍스트로 보기", run: () => tasks.user(async () => { if (await confirmLeave()) openAs(path, true); }) },
     ] });
     root.append(bar);
 

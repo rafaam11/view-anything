@@ -15,6 +15,7 @@ import { textButton } from "../ui/icons";
 import { findBar } from "../ui/find-bar";
 import { toast } from "../ui/toast";
 import { CONFLICT_RELOAD, COPY_SAVED, DISCARD, DISCARD_CLOSE, DISCARD_RELOAD, SAVED, errorMessage } from "../ui/strings";
+import { isMarkdown, openAs } from "../view-mode";
 
 const MAX_BYTES = 10 * 1024 * 1024;
 const viewer: Viewer = {
@@ -142,6 +143,11 @@ const viewer: Viewer = {
     };
     const showSearch = finder.open;
     const run = (action: () => Promise<void>) => () => { void action().catch(report); };
+    const showMarkdown = async () => exclusive(async () => {
+      if (!await discard()) return;
+      approved = true; // before the address changes: beforeunload runs while this task is still busy
+      openAs(path, false);
+    });
     documentBar(bar, {
       toggle: edit,
       actions: [
@@ -149,7 +155,10 @@ const viewer: Viewer = {
         { label: "다른 이름으로 저장…", run: run(doCopy), disabled: () => !editing || busy || !meta },
         { label: "다시 읽기", run: run(reload), disabled: () => busy },
       ],
-      view: [{ label: "찾기…", shortcut: "Ctrl+F", run: showSearch }],
+      view: [
+        { label: "찾기…", shortcut: "Ctrl+F", run: showSearch },
+        ...(isMarkdown(path) ? [{ label: "Markdown으로 보기", run: run(showMarkdown), disabled: () => busy }] : []),
+      ],
     });
     root.append(bar, finder.element, status, stack); el.replaceChildren(root);
     const doSave = async () => exclusive(async () => {

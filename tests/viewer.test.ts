@@ -60,6 +60,8 @@ vi.mock("../src/platform", () => ({
     openWithDefaultApp: async () => {},
   },
 }));
+const { openAs } = vi.hoisted(() => ({ openAs: vi.fn() }));
+vi.mock("../src/view-mode", async (importOriginal) => ({ ...await importOriginal<typeof import("../src/view-mode")>(), openAs }));
 // A save plan the splice cannot produce from the fixture editor: "FORCE-REWRITE" stands for a SpliceError.
 vi.mock("../src/md/viewer-state", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../src/md/viewer-state")>();
@@ -111,6 +113,8 @@ beforeAll(async () => {
 
 beforeEach(() => {
   gate = null;
+  openAs.mockReset();
+  vi.mocked(platform.confirmDiscard).mockClear();
   reads.length = 0;
   mermaidGate = null;
   mermaidRoots.length = 0;
@@ -553,4 +557,76 @@ test("ctrl+s in edit mode leaves an open dialog alone", async () => {
   await settle();
   expect(new TextDecoder().decode(disk.get(path))).toBe("# a\n");
   dialog.remove();
+});
+
+const sourceItem = (el: HTMLElement) =>
+  [...el.querySelectorAll("button")].find((b) => b.querySelector(".va3d-menu-label")?.textContent === "원문 텍스트로 보기")!;
+
+test("read mode switches to the source at once", async () => {
+  const path = "D:\\q\\source.md";
+  const v = await mount(path, "# one\n");
+  sourceItem(v.el).click();
+  await settle();
+  expect(platform.confirmDiscard).not.toHaveBeenCalled();
+  expect(openAs.mock.calls).toEqual([[path, true]]);
+});
+
+test("cancelling the switch keeps the editor", async () => {
+  const v = await mount("D:\\q\\source.md", "# one\n");
+  v.toggle.click();
+  await vi.waitFor(() => expect(v.toggle.textContent).toBe("읽기"));
+  v.editorHost.dataset.testEditor = "# mine\n";
+  vi.mocked(platform.confirmDiscard).mockResolvedValueOnce(false);
+  sourceItem(v.el).click();
+  await settle();
+  expect(platform.confirmDiscard).toHaveBeenCalledTimes(1);
+  expect(openAs).not.toHaveBeenCalled();
+  expect(v.toggle.textContent).toBe("읽기");
+  expect(v.editorHost.dataset.testEditor).toBe("# mine\n");
+});
+
+test("an approved switch is not blocked again", async () => {
+  const path = "D:\\q\\source.md";
+  const v = await mount(path, "# one\n");
+  v.toggle.click();
+  await vi.waitFor(() => expect(v.toggle.textContent).toBe("읽기"));
+  v.editorHost.dataset.testEditor = "# mine\n";
+  const leaveBlocked = () => {
+    const leave = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(leave);
+    return leave.defaultPrevented;
+  };
+  expect(leaveBlocked()).toBe(true);
+  vi.mocked(platform.confirmDiscard).mockResolvedValueOnce(true);
+  let blocked: boolean | null = null;
+  openAs.mockImplementationOnce(() => { blocked = leaveBlocked(); });
+  sourceItem(v.el).click();
+  await settle();
+  expect(openAs.mock.calls).toEqual([[path, true]]);
+  expect(blocked).toBe(false);
+});
+
+test("the switch waits for a running save", async () => {
+  const path = "D:\\q\\source.md";
+  const v = await mount(path, "# one\n");
+  v.toggle.click();
+  await vi.waitFor(() => expect(v.toggle.textContent).toBe("읽기"));
+  v.editorHost.dataset.testEditor = "# mine\n";
+  let release!: () => void;
+  const written = new Promise<void>((r) => (release = r));
+  const write = vi.spyOn(platform, "writeFileChecked").mockImplementationOnce(async (p, _expected, bytes) => {
+    await written;
+    disk.set(p, bytes);
+    return true;
+  });
+  press({ key: "s" });
+  await vi.waitFor(() => expect(write).toHaveBeenCalled());
+  sourceItem(v.el).click();
+  await settle();
+  expect(openAs).not.toHaveBeenCalled();
+  release();
+  await vi.waitFor(() => expect(openAs.mock.calls).toEqual([[path, true]]));
+  expect(platform.confirmDiscard).not.toHaveBeenCalled();
+  expect(new TextDecoder().decode(disk.get(path))).toContain("mine");
+  write.mockRestore();
 });
