@@ -17,6 +17,13 @@ export const CONFLICT_READ_MODE = "파일이 외부에서 바뀌었거나 읽을
 /** The same in HWP edit mode, which has no 다시 읽기: 편집 끝내기 shows the file as it is on disk. */
 export const CONFLICT_EDIT_MODE = "파일이 외부에서 바뀌었거나 삭제되어 저장하지 않았습니다. 편집 내용은 그대로 있습니다. 다른 이름으로 저장하거나, 편집을 끝낸 뒤 다시 여세요.";
 
+/** Why a Markdown file opens read-only (the banner over the read view). */
+export const MD_READ_ONLY_CP949 = "한국어 CP949 파일이라 읽기 전용입니다. 보기 메뉴의 '원문 텍스트로 보기'에서 고칠 수 있습니다.";
+export const MD_READ_ONLY_MIXED = "줄바꿈 방식이 섞여 있어 읽기 전용입니다.";
+export const MD_READ_ONLY_ENCODING = "글자 인코딩을 알 수 없어 일부 글자가 깨져 보일 수 있습니다. 읽기 전용입니다.";
+/** The text viewer's status line for a Markdown file it recognised as CP949. */
+export const CP949_KEPT = "한국어 CP949 · 저장해도 이 인코딩을 유지합니다";
+
 /** The app's commands at the top of the HWP editor's file menu (studio-ext/host.ts). */
 export const HWP_OPEN = "열기…";
 export const HWP_SAVE = "저장";

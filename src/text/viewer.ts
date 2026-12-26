@@ -4,7 +4,7 @@ import { FileDocument } from "../data/document";
 import { saveCopy } from "../data/save-copy";
 import { registerUpdateGuard } from "../update/guard";
 import type { Viewer } from "../registry";
-import { decodeHint, decodeText, encodeText, normalize, lineEndings, type TextMeta } from "./codec";
+import { decodeHint, decodeText, encodeText, normalize, lineEndings, TextDecodeError, type TextMeta } from "./codec";
 import { documentBar } from "../ui/chrome";
 import { registerTextSettings } from "../settings/document";
 import { preferences } from "../settings/preferences";
@@ -14,7 +14,7 @@ import "../ui/chrome.css";
 import { textButton } from "../ui/icons";
 import { findBar } from "../ui/find-bar";
 import { toast } from "../ui/toast";
-import { CONFLICT_RELOAD, COPY_SAVED, DISCARD, DISCARD_CLOSE, DISCARD_RELOAD, SAVED, errorMessage } from "../ui/strings";
+import { CONFLICT_RELOAD, COPY_SAVED, CP949_KEPT, DISCARD, DISCARD_CLOSE, DISCARD_RELOAD, SAVED, errorMessage } from "../ui/strings";
 import { isMarkdown, openAs, startLine } from "../view-mode";
 
 const MAX_BYTES = 10 * 1024 * 1024;
@@ -27,7 +27,19 @@ const viewer: Viewer = {
       return bytes;
     };
     const doc = new FileDocument({ read, write: (bytes, expected) => platform.writeFileChecked(path, expected, bytes) }, await read());
-    let meta: TextMeta | null = null, editing = false, busy = false, approved = false, cp949 = false, searchSequence = 0;
+    let meta: TextMeta | null = null, editing = false, busy = false, approved = false, searchSequence = 0;
+    // A Markdown file is judged on every read (it may be converted meanwhile) until a choice is made in Settings.
+    let encoding: "auto" | "utf" | "cp949" = isMarkdown(path) ? "auto" : "utf";
+    const decode = async (bytes: Uint8Array): Promise<TextMeta> => {
+      try { return await decodeText(bytes, encoding === "cp949"); }
+      catch (e) {
+        if (encoding !== "auto" || !(e instanceof TextDecodeError) || e.kind !== "encoding") throw e;
+        return decodeText(bytes, true).catch(() => { throw e; });
+      }
+    };
+    const cp949 = () => meta ? meta.encoding === "cp949" : encoding === "cp949";
+    /** What the status line says about the file itself, for as long as it is shown. */
+    let note = "";
     const name = path.split(/[\\/]/).pop() ?? path;
     const root = document.createElement("section"); root.className = "text-root va-viewer";
     const bar = document.createElement("header"); bar.className = "text-bar va-viewer-toolbar";
@@ -95,10 +107,11 @@ const viewer: Viewer = {
       cancelSearch();
       meta = null; editor.value = "";
       try {
-        meta = await decodeText(doc.bytes, cp949); editor.value = normalize(meta.text);
+        meta = await decode(doc.bytes); editor.value = normalize(meta.text);
         const { mixed } = lineEndings(meta.text);
         if (mixed) { editing = false; edit.textContent = "편집"; }
-        status.textContent = mixed ? "혼합 줄바꿈 · 읽기 전용" : "";
+        note = [encoding === "auto" && cp949() ? CP949_KEPT : "", mixed ? "혼합 줄바꿈 · 읽기 전용" : ""].filter(Boolean).join(" · ");
+        status.textContent = note;
       } catch (e) { editing = false; edit.textContent = "편집"; report(decodeHint(e)); }
       refresh();
       await paint();
@@ -121,9 +134,9 @@ const viewer: Viewer = {
     const reload = async () => exclusive(async () => {
       if (!await discard(DISCARD_RELOAD, "다시 읽기")) return; doc.reset(await read()); await render();
     });
-    registerTextSettings({ encoding: () => cp949 ? "cp949" : "utf", changeEncoding: async value => exclusive(async () => {
+    registerTextSettings({ encoding: () => cp949() ? "cp949" : "utf", changeEncoding: async value => exclusive(async () => {
       if (!await discard(DISCARD_RELOAD, "다시 읽기")) return;
-      doc.reset(await read()); cp949 = value === "cp949"; editing = false; edit.textContent = "편집"; await render();
+      doc.reset(await read()); encoding = value; editing = false; edit.textContent = "편집"; await render();
     }) });
     const search = finder.input;
     const find = async (back = false) => {
@@ -166,11 +179,11 @@ const viewer: Viewer = {
       if (!editing || !meta || !dirty()) return;
       doc.edit(await encodeText(meta, editor.value));
       const result = await doc.save();
-      if (result === "conflict") { status.textContent = ""; await platform.notice(CONFLICT_RELOAD, "warning"); }
-      else { meta = await decodeText(doc.bytes, cp949); status.textContent = ""; toast(SAVED); void paint(); }
+      if (result === "conflict") { status.textContent = note; await platform.notice(CONFLICT_RELOAD, "warning"); }
+      else { meta = await decodeText(doc.bytes, cp949()); status.textContent = note; toast(SAVED); void paint(); }
     });
     editor.oninput = () => {
-      cancelSearch(); status.textContent = ""; refresh();
+      cancelSearch(); status.textContent = note; refresh();
       // Plain glyphs while typing, colours again after a short pause: the layer never lags behind the caret.
       ++paintSequence; if (stack.dataset.highlight) plain();
       clearTimeout(paintTimer); paintTimer = setTimeout(() => { void paint(true); }, 150);

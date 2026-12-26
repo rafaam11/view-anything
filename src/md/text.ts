@@ -1,3 +1,6 @@
+import { validateText } from "../text/codec";
+import { MD_READ_ONLY_CP949, MD_READ_ONLY_ENCODING, MD_READ_ONLY_MIXED } from "../ui/strings";
+
 export type Eol = "\r\n" | "\n";
 
 export interface TextMeta {
@@ -24,7 +27,7 @@ export function decodeText(bytes: Uint8Array): DecodedText {
     raw = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(body);
   } catch {
     raw = new TextDecoder("utf-8", { ignoreBOM: true }).decode(body);
-    readOnlyReason = "not valid UTF-8";
+    readOnlyReason = MD_READ_ONLY_ENCODING;
   }
 
   const crlf = (raw.match(/\r\n/g) ?? []).length;
@@ -34,11 +37,27 @@ export function decodeText(bytes: Uint8Array): DecodedText {
   // Normalizing then re-encoding with a single eol only round-trips if every
   // line ending in the file is the same kind.
   if (!readOnlyReason && (cr !== crlf || (crlf > 0 && lf !== crlf))) {
-    readOnlyReason = "mixed line endings";
+    readOnlyReason = MD_READ_ONLY_MIXED;
   }
 
   const text = raw.replace(/\r\n/g, "\n");
   return readOnlyReason ? { text, bom, eol, readOnlyReason } : { text, bom, eol };
+}
+
+/**
+ * Like decodeText, but bytes that are not UTF-8 are tried as CP949 (the decoder refuses what it
+ * could not write back). That text is right but read-only here: only the text viewer saves CP949.
+ */
+export async function decodeMarkdown(bytes: Uint8Array, cp949: (bytes: Uint8Array) => Promise<string>): Promise<DecodedText> {
+  const decoded = decodeText(bytes);
+  if (decoded.readOnlyReason !== MD_READ_ONLY_ENCODING) return decoded;
+  try {
+    const text = await cp949(bytes);
+    validateText(text);
+    return { ...decoded, text: text.replace(/\r\n/g, "\n"), readOnlyReason: MD_READ_ONLY_CP949 };
+  } catch {
+    return decoded;
+  }
 }
 
 export function encodeText(text: string, meta: TextMeta): Uint8Array {

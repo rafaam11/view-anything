@@ -7,6 +7,11 @@ const { platform } = vi.hoisted(() => ({ platform: {
   writeFileChecked: vi.fn(async (_path: string, _expected: Uint8Array, bytes: Uint8Array) => { disk = bytes.slice(); return true; }),
   setWindowTitle: vi.fn(async () => {}), confirmDiscard: vi.fn(async () => false), notice: vi.fn(async () => {}),
   onCloseRequested: vi.fn(async (fn: () => Promise<boolean>) => { close = fn; }),
+  decodeCp949: vi.fn(async (bytes: Uint8Array) => {
+    if (bytes.every(b => b < 128)) return new TextDecoder().decode(bytes);
+    const text = new TextDecoder("euc-kr", { fatal: true }).decode(bytes); return text;
+  }),
+  encodeCp949: vi.fn(async (text: string) => new Uint8Array([...text].flatMap(c => c === "한" ? [0xc7, 0xd1] : [c.charCodeAt(0)]))),
   saveDialog: vi.fn(async () => "copy.txt"), writeFileNew: vi.fn(async () => {}),
 } }));
 vi.mock("../src/platform", () => ({ platform }));
@@ -214,4 +219,31 @@ test("the source starts at the line in the address and hands its own line back",
 test("without a line in the address the source stays at the top", async () => {
   await openNote();
   expect(scrollToLine).not.toHaveBeenCalled();
+});
+test("a cp949 markdown source opens by itself and is saved as cp949", async () => {
+  disk = new Uint8Array([0xc7, 0xd1, 0x0d, 0x0a]); await openNote();
+  expect(source().value).toBe("한\n"); expect(status()).toContain("CP949");
+  button("편집").click(); await settle(); edit("한 mine\n");
+  expect(status()).toContain("CP949"); // stays while typing
+  button("저장").click(); await settle();
+  expect([...disk]).toEqual([0xc7, 0xd1, ...new TextEncoder().encode(" mine\r\n")]);
+  expect(source().value).toBe("한 mine\n"); expect(await close()).toBe(true);
+});
+test("a cp949 markdown file that became utf-8 is read as utf-8 again", async () => {
+  disk = new Uint8Array([0xc7, 0xd1]); await openNote();
+  disk = new TextEncoder().encode("한글"); window.dispatchEvent(new Event("focus")); await settle();
+  expect(source().value).toBe("한글"); expect(status()).toBe("");
+});
+test("other text files still wait for the encoding to be chosen", async () => {
+  disk = new Uint8Array([0xc7, 0xd1]); document.body.replaceChildren(); await viewer.mount(document.body, "cp.txt");
+  expect(platform.decodeCp949).not.toHaveBeenCalled(); expect(source().value).toBe("");
+});
+test("the encoding setting shows what was recognised and an explicit choice wins", async () => {
+  const { textSettings } = await import("../src/settings/document");
+  disk = new Uint8Array([0xc7, 0xd1]); await openNote();
+  expect(textSettings()!.encoding()).toBe("cp949");
+  await textSettings()!.changeEncoding("utf");
+  expect(textSettings()!.encoding()).toBe("utf"); expect(status()).toContain("UTF-8");
+  await textSettings()!.changeEncoding("cp949");
+  expect(source().value).toBe("한");
 });

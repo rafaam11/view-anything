@@ -3,7 +3,7 @@ import "./md.css";
 import { platform } from "../platform";
 import { registerUpdateGuard } from "../update/guard";
 import type { Viewer } from "../registry";
-import { decodeText, encodeText } from "./text";
+import { decodeMarkdown, encodeText } from "./text";
 import { renderMarkdown, resolveAsset, type Heading } from "./render";
 import { classifyLink } from "./links";
 import { renderMermaid, watchTheme } from "./mermaid";
@@ -119,7 +119,8 @@ return {
     };
     /** The file bytes as last read or written; external changes are detected against them. */
     let known: Uint8Array = await readBytes();
-    const decoded = decodeText(known);
+    const decode = (bytes: Uint8Array) => decodeMarkdown(bytes, (b) => platform.decodeCp949(b));
+    const decoded = await decode(known);
     const meta = { bom: decoded.bom, eol: decoded.eol };
     const baseDir = dirOf(path);
     const name = nameOf(path);
@@ -175,7 +176,7 @@ return {
     root.append(banner);
     const setReadOnly = (reason: string | undefined) => {
       toggle.disabled = !!reason;
-      toggle.title = reason ? "읽기 전용: " + reason : "편집 모드 (Ctrl+E)";
+      toggle.title = reason ?? "편집 모드 (Ctrl+E)";
       banner.hidden = !reason;
       banner.textContent = reason ?? "";
     };
@@ -294,8 +295,8 @@ return {
     await render();
 
     /** Adopt bytes another program wrote: new content, encoding details and read-only state. */
-    const adopt = (bytes: Uint8Array) => {
-      const d = decodeText(bytes);
+    const adopt = async (bytes: Uint8Array) => {
+      const d = await decode(bytes);
       known = bytes;
       original = d.text;
       meta.bom = d.bom;
@@ -332,7 +333,7 @@ return {
       // Edit what is on disk now, not what was read at mount (an agent may have changed it).
       const onDisk = await readDisk();
       if (onDisk && !bytesEqual(known, onDisk)) {
-        const d = adopt(onDisk);
+        const d = await adopt(onDisk);
         await render(true);
         if (d.readOnlyReason) return;
       }
@@ -372,7 +373,7 @@ return {
       if (!(await confirmLeave())) return;
       // Discarded edits were based on what we read; show what is on disk now.
       const onDisk = await readDisk();
-      if (onDisk && !bytesEqual(known, onDisk)) adopt(onDisk);
+      if (onDisk && !bytesEqual(known, onDisk)) await adopt(onDisk);
       editor?.destroy();
       editor = null;
       editorHost.replaceChildren();
@@ -448,7 +449,7 @@ return {
         return;
       }
       if (!shouldReloadOnFocus({ mode, busy: false }, known, onDisk)) return;
-      adopt(onDisk);
+      await adopt(onDisk);
       await render(true);
     };
     /** A reload would drop a selection the reader is about to copy, so it waits for them. */

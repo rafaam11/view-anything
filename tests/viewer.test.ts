@@ -41,6 +41,7 @@ vi.mock("../src/platform", () => ({
     },
     saveDialog: async () => "D:\\q\\recovery.md",
     writeFileNew: async (p: string, d: Uint8Array) => { if (disk.has(p)) throw new Error("exists"); disk.set(p, d); },
+    decodeCp949: async (b: Uint8Array) => new TextDecoder("euc-kr", { fatal: true }).decode(b),
     assetUrl: (a: string) => "asset://" + a,
     fileStat: async (p: string) => {
       const b = disk.get(p);
@@ -161,7 +162,7 @@ test("leaving edit mode onto a file that became read-only keeps the read-only st
   await settle();
   expect(v.toggle.textContent).toBe("편집");
   expect(v.toggle.disabled).toBe(true);
-  expect(v.toggle.title).toMatch(/^읽기 전용: /);
+  expect(v.toggle.title).toContain("읽기 전용");
 });
 
 test("auto-repeated ctrl+e does not toggle", async () => {
@@ -692,4 +693,21 @@ test("a reader who scrolled while the diagrams were drawn is not pulled back", a
     await mounting;
     expect(el.scrollTop).toBe(40);
   } finally { restoreLayout(); }
+});
+
+test("a cp949 file reads as Korean, read-only with the way to edit it, until it becomes utf-8", async () => {
+  const path = "D:\\q\\cp.md";
+  const v = await mount(path, "x");
+  const banner = v.el.querySelector<HTMLElement>(".md-banner")!;
+  expect(banner.hidden).toBe(true);
+  disk.set(path, new Uint8Array([0x23, 0x20, 0xc7, 0xd1, 0xb1, 0xdb])); // "# 한글"
+  stamps.set(path, 1);
+  v.toggle.click(); // entering edit mode re-reads the file and then stays in read mode
+  await vi.waitFor(() => expect(v.article.textContent).toContain("한글"));
+  await settle();
+  expect(v.toggle.disabled).toBe(true);
+  expect(v.toggle.textContent).toBe("편집");
+  expect(banner.hidden).toBe(false);
+  expect(banner.textContent).toContain("원문 텍스트로 보기");
+  expect(v.toggle.title).toBe(banner.textContent);
 });

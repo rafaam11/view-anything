@@ -1,5 +1,6 @@
 import { expect, test } from "vitest";
-import { decodeText, encodeText } from "../src/md/text";
+import { decodeMarkdown, decodeText, encodeText } from "../src/md/text";
+import { MD_READ_ONLY_CP949, MD_READ_ONLY_ENCODING, MD_READ_ONLY_MIXED } from "../src/ui/strings";
 
 const enc = (s: string) => new TextEncoder().encode(s);
 const BOM = [0xef, 0xbb, 0xbf];
@@ -33,4 +34,23 @@ test("non-utf8 bytes are read-only", () => {
 test("mixed line endings are read-only (cannot round-trip)", () => {
   expect(decodeText(enc("a\r\nb\nc")).readOnlyReason).toBeTruthy();
   expect(decodeText(enc("a\rb")).readOnlyReason).toBeTruthy();
+});
+
+const CP949 = new Uint8Array([0xc7, 0xd1, 0x0d, 0x0a]); // 한 + CRLF
+const korean = async () => "한\r\n";
+
+test("cp949 markdown is read as Korean and stays read-only", async () => {
+  expect(await decodeMarkdown(CP949, korean)).toMatchObject({ text: "한\n", readOnlyReason: MD_READ_ONLY_CP949 });
+});
+
+test("utf-8 never reaches the cp949 decoder, whatever its line endings", async () => {
+  const never = async () => { throw new Error("called"); };
+  expect((await decodeMarkdown(enc("# 한\n"), never)).readOnlyReason).toBeUndefined();
+  expect((await decodeMarkdown(enc("a\r\nb\n"), never)).readOnlyReason).toBe(MD_READ_ONLY_MIXED);
+});
+
+test("bytes that are neither, or decode to control characters, keep the lossy text and say so", async () => {
+  const refused = await decodeMarkdown(new Uint8Array([0xff, 0xfe, 0x41, 0]), async () => { throw new Error("no"); });
+  expect(refused.readOnlyReason).toBe(MD_READ_ONLY_ENCODING);
+  expect((await decodeMarkdown(CP949, async () => "\u0000x")).readOnlyReason).toBe(MD_READ_ONLY_ENCODING);
 });
