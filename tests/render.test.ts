@@ -192,3 +192,19 @@ test("picture sources are dropped (srcset is never rewritten)", async () => {
   expect(html).not.toMatch(/<source|srcset|evil/i);
   expect(html).toContain('src="https://a.b/x.png"');
 });
+
+test("source lines mark the blocks only when asked, and raw html cannot claim them", async () => {
+  const src = '---\na: 1\n---\n\n# H\n\npara\n\n- a\n- b\n\n|x|\n|-|\n|y|\n\n```mermaid\ngraph TD\n```\n\n> [!NOTE]\n> hi\n\n<p data-line="99">raw</p>\n\n```js\n1\n```\n';
+  const plain = (await renderMarkdown(src, o)).html;
+  expect(plain).not.toContain("data-line");
+  const marked = (await renderMarkdown(src, { ...o, sourceLines: true })).html;
+  expect(marked.replace(/ data-line="\d+"/g, "")).toBe(plain);
+  expect(marked).toContain('<p data-line="7">para</p>');
+  expect(marked).toMatch(/<h1[^>]* data-line="5"/);
+  expect(marked).toContain('<li data-line="10">b</li>');
+  expect(marked).toContain('<tr data-line="14">');
+  expect(marked).toMatch(/<div class="mermaid" data-line="16"/);
+  expect(marked).toMatch(/<blockquote class="md-alert md-alert-note" data-line="20"/);
+  expect(marked).toContain('<pre data-line="25">');
+  expect(marked).not.toContain('data-line="99"');
+});

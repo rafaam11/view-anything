@@ -568,7 +568,7 @@ test("read mode switches to the source at once", async () => {
   sourceItem(v.el).click();
   await settle();
   expect(platform.confirmDiscard).not.toHaveBeenCalled();
-  expect(openAs.mock.calls).toEqual([[path, true]]);
+  expect(openAs.mock.calls).toEqual([[path, true, undefined]]);
 });
 
 test("cancelling the switch keeps the editor", async () => {
@@ -602,7 +602,7 @@ test("an approved switch is not blocked again", async () => {
   openAs.mockImplementationOnce(() => { blocked = leaveBlocked(); });
   sourceItem(v.el).click();
   await settle();
-  expect(openAs.mock.calls).toEqual([[path, true]]);
+  expect(openAs.mock.calls).toEqual([[path, true, undefined]]);
   expect(blocked).toBe(false);
 });
 
@@ -625,8 +625,71 @@ test("the switch waits for a running save", async () => {
   await settle();
   expect(openAs).not.toHaveBeenCalled();
   release();
-  await vi.waitFor(() => expect(openAs.mock.calls).toEqual([[path, true]]));
+  await vi.waitFor(() => expect(openAs.mock.calls).toEqual([[path, true, undefined]]));
   expect(platform.confirmDiscard).not.toHaveBeenCalled();
   expect(new TextDecoder().decode(disk.get(path))).toContain("mine");
   write.mockRestore();
+});
+
+/** Gives the blocks a height of 100 px each (happy-dom has no layout). */
+const stackBlocks = () => {
+  vi.spyOn(Element.prototype, "getClientRects").mockReturnValue([{}] as unknown as DOMRectList);
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+    const scroller = document.body.firstElementChild!;
+    if (this === scroller) return { top: 0, bottom: 0 } as DOMRect;
+    const blocks = [...scroller.querySelectorAll("[data-line]")], at = blocks.indexOf(this);
+    const top = (at < 0 ? 0 : at * 100) - scroller.scrollTop;
+    return { top, bottom: (at < 0 ? blocks.length * 100 : at * 100 + 100) - scroller.scrollTop } as DOMRect;
+  });
+};
+const restoreLayout = () => {
+  vi.mocked(Element.prototype.getClientRects).mockRestore();
+  vi.mocked(Element.prototype.getBoundingClientRect).mockRestore();
+  history.replaceState(null, "", "/");
+};
+
+test("the switch hands over the source line at the top of the window", async () => {
+  const path = "D:\\q\\source.md";
+  const v = await mount(path, "one\n\ntwo\n\nthree\n\nfour\n");
+  stackBlocks();
+  try {
+    v.el.scrollTop = 200;
+    sourceItem(v.el).click();
+    await settle();
+    expect(openAs.mock.calls).toEqual([[path, true, 5]]);
+  } finally { restoreLayout(); }
+});
+
+test("a start line in the address places the first render only", async () => {
+  const path = "D:\\q\\source.md";
+  history.replaceState(null, "", "/?line=5");
+  stackBlocks();
+  try {
+    const v = await mount(path, "one\n\ntwo\n\nthree\n\nfour\n");
+    expect(v.el.scrollTop).toBe(200);
+    v.toggle.click();
+    await vi.waitFor(() => expect(v.toggle.textContent).toBe("읽기"));
+    v.el.scrollTop = 30;
+    v.toggle.click();
+    await vi.waitFor(() => expect(v.toggle.textContent).toBe("편집"));
+    await settle();
+    expect(v.el.scrollTop).toBe(30);
+  } finally { restoreLayout(); }
+});
+
+test("a reader who scrolled while the diagrams were drawn is not pulled back", async () => {
+  history.replaceState(null, "", "/?line=5");
+  stackBlocks();
+  let drawn!: () => void;
+  mermaidGate = new Promise<void>((r) => (drawn = r));
+  try {
+    const mounting = mount("D:\\q\\source.md", "one\n\ntwo\n\nthree\n\nfour\n");
+    await vi.waitFor(() => expect(mermaidRoots.length).toBe(1));
+    const el = document.body.firstElementChild!;
+    expect(el.scrollTop).toBe(200);
+    el.scrollTop = 40;
+    drawn();
+    await mounting;
+    expect(el.scrollTop).toBe(40);
+  } finally { restoreLayout(); }
 });

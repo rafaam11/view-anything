@@ -20,7 +20,8 @@ import { applyPreferences, DEFAULTS, preferences } from "../settings/preferences
 import { addCodeCopyButtons, imagesReady } from "./decorate";
 import { addSectionFolds, foldAll, REVEAL, requestReveal, reveal } from "./fold";
 import { watchFile } from "../file-watch";
-import { openAs, viewUrl } from "../view-mode";
+import { openAs, startLine, viewUrl } from "../view-mode";
+import { anchorsIn, lineAt, offsetOf } from "./source-lines";
 import { createFind } from "./find";
 import { createWheelStepper, sizeShortcut, stepMdSize } from "./font-size";
 
@@ -165,7 +166,7 @@ return {
       { label: "글자 작게", shortcut: "Ctrl+-", run: () => changeSize(-1) },
       { label: "글자 크기 원래대로", shortcut: "Ctrl+0", run: () => changeSize(0) },
       { separator: true },
-      { label: "원문 텍스트로 보기", run: () => tasks.user(async () => { if (await confirmLeave()) openAs(path, true); }) },
+      { label: "원문 텍스트로 보기", run: () => tasks.user(async () => { if (await confirmLeave()) openAs(path, true, readingLine()); }) },
     ] });
     root.append(bar);
 
@@ -193,6 +194,14 @@ return {
     const find = createFind(article);
     root.append(find.element);
     el.replaceChildren(root);
+
+    /** Height the sticky toolbar covers; anchor links stop below it as well. */
+    const inset = () => Number.parseFloat(getComputedStyle(el).scrollPaddingTop) || 0;
+    const anchors = () => anchorsIn(article, el, original.split("\n").length);
+    /** The source line at the top of the read view; nothing at the very top or while editing. */
+    const readingLine = () => mode === "read" && el.scrollTop > 0 ? lineAt(anchors(), el.scrollTop + inset()) : undefined;
+    /** Where the other view was; only the first render starts there. */
+    let firstLine = startLine();
 
     /** One mode switch, save or reload at a time; user actions arriving meanwhile are queued. */
     const tasks = createRunner((e) => platform.alert(errorMessage(e)));
@@ -229,14 +238,24 @@ return {
      */
     const render = async (keepScroll = false) => {
       let scrollY = el.scrollTop;
+      const line = firstLine;
+      firstLine = null;
+      let placed: number | null = null;
       const restore = () => {
         if (keepScroll) el.scrollTo(0, scrollY);
+        else if (line !== null) {
+          // Moved since: the reader scrolled, or the browser already held the text in place.
+          if (placed !== null && Math.abs(el.scrollTop - placed) > 1) return;
+          el.scrollTop = Math.max(0, offsetOf(anchors(), line) - inset());
+          placed = el.scrollTop;
+        }
         else if (location.hash) scrollToId(location.hash);
       };
       try {
         const { html, headings } = await renderMarkdown(original, {
           baseDir,
           assetUrl: (abs) => platform.assetUrl(abs),
+          sourceLines: true,
         });
         if (keepScroll) {
           const next = document.createElement("div");

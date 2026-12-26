@@ -17,6 +17,8 @@ export interface Heading {
 export interface RenderOptions {
   baseDir: string;
   assetUrl: (abs: string) => string;
+  /** Marks blocks with the source line they start on (`data-line`, see source-lines.ts). */
+  sourceLines?: boolean;
 }
 
 const SCHEME = /^[a-z][a-z0-9+.-]+:/i; // 2+ chars so "C:\x" is a path, not a scheme
@@ -110,6 +112,7 @@ function rehypeMermaid() {
             tagName: "div",
             properties: { className: ["mermaid"] },
             children: [{ type: "text", value: textOf(code) }],
+            position: child.position,
           };
         } else {
           walk(child);
@@ -259,6 +262,23 @@ function rehypeHeadings(out: Heading[]) {
   };
 }
 
+const LINE_BLOCKS = new Set(["h1", "h2", "h3", "h4", "h5", "h6", "p", "li", "tr", "pre", "blockquote", "details", "hr", "div"]);
+
+/** Runs last: sanitize has dropped any `data-line` the document itself carried. */
+function rehypeSourceLines(opts: RenderOptions) {
+  return (tree: Root) => {
+    if (!opts.sourceLines) return;
+    const walk = (node: Root | Element) => {
+      for (const child of node.children) {
+        if (child.type !== "element") continue;
+        if (child.position && LINE_BLOCKS.has(child.tagName)) child.properties.dataLine = child.position.start.line;
+        walk(child);
+      }
+    };
+    walk(tree);
+  };
+}
+
 export async function renderMarkdown(src: string, opts: RenderOptions): Promise<{ html: string; headings: Heading[] }> {
   const headings: Heading[] = [];
   // Raw HTML is parsed (rehype-raw) and then reduced to a safe allow-list (rehype-sanitize)
@@ -278,6 +298,7 @@ export async function renderMarkdown(src: string, opts: RenderOptions): Promise<
     .use(rehypeKatex)
     .use(rehypeHighlight, { detect: false })
     .use(rehypeImages, opts)
+    .use(rehypeSourceLines, opts)
     .use(rehypeStringify)
     .process(src);
   return { html: String(file), headings };
