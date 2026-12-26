@@ -20,7 +20,7 @@ import { applyPreferences, DEFAULTS, preferences } from "../settings/preferences
 import { addCodeCopyButtons, imagesReady } from "./decorate";
 import { addSectionFolds, foldAll, REVEAL, requestReveal, reveal } from "./fold";
 import { watchFile } from "../file-watch";
-import { openAs } from "../view-mode";
+import { openAs, viewUrl } from "../view-mode";
 import { createFind } from "./find";
 import { createWheelStepper, sizeShortcut, stepMdSize } from "./font-size";
 
@@ -53,7 +53,7 @@ function openInThisWindow(absPath: string, hash: string) {
     scrollToId(hash);
     return;
   }
-  location.assign(location.pathname + "?file=" + encodeURIComponent(absPath) + hash);
+  location.assign(viewUrl(absPath, false) + hash);
 }
 
 /** A missing target only gets a notice: the window must never end up on a dead error page. */

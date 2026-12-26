@@ -18,7 +18,7 @@ import { addRecent, removeRecent } from "./recent";
 import { OPEN_PATH_EVENT, recentList, type OpenPathDetail } from "./ui/recent-menu";
 import { textButton } from "./ui/icons";
 import { errorMessage } from "./ui/strings";
-import { openAs } from "./view-mode";
+import { openAs, viewUrl } from "./view-mode";
 
 const app = document.getElementById("app")!;
 initializeUpdateInput();
@@ -115,11 +115,11 @@ async function openPaths(paths: string[], shift: boolean) {
       // An empty window becomes a 3D window in place (no reload), so the rest can be appended.
       file = route.here;
       kind = "3d";
-      history.replaceState(history.state, "", "?file=" + encodeURIComponent(route.here));
+      history.replaceState(history.state, "", viewUrl(route.here, false));
       ready = show();
     } else {
       openWindows(windows);
-      location.search = "?file=" + encodeURIComponent(route.here);
+      location.search = viewUrl(route.here, false);
       return;
     }
   }
