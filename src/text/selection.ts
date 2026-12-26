@@ -7,6 +7,15 @@ const GROUP = 64 * 1024;
 
 interface Measure { mirror: HTMLElement; value: string; wrapped: boolean; left: number; top: number }
 
+/**
+ * The line height as the multiple the stylesheet gives. Copied as computed px, the browser rounds a
+ * row 1/64 px differently than in the editor, which adds up to many lines in a big file.
+ */
+function lineHeightOf(style: CSSStyleDeclaration): string {
+  const ratio = parseFloat(style.lineHeight) / parseFloat(style.fontSize);
+  return style.lineHeight.endsWith("px") && Number.isFinite(ratio) ? String(Number(ratio.toFixed(4))) : style.lineHeight;
+}
+
 /** Runs `use` with a measuring box for the editor and removes the box afterwards. */
 async function measuring<T>(editor: HTMLTextAreaElement, use: (m: Measure) => Promise<T>): Promise<T> {
   const style = getComputedStyle(editor), mirror = document.createElement("div");
@@ -16,7 +25,7 @@ async function measuring<T>(editor: HTMLTextAreaElement, use: (m: Measure) => Pr
     position: "fixed", left: "-100000px", top: "0", visibility: "hidden", pointerEvents: "none",
     width: `${Math.max(1, editor.clientWidth - left - right)}px`, whiteSpace: wrapped ? "pre-wrap" : "pre",
     overflowWrap: "break-word", fontFamily: style.fontFamily, fontSize: style.fontSize, fontWeight: style.fontWeight,
-    fontStyle: style.fontStyle, lineHeight: style.lineHeight, letterSpacing: style.letterSpacing, tabSize: style.tabSize,
+    fontStyle: style.fontStyle, lineHeight: lineHeightOf(style), letterSpacing: style.letterSpacing, tabSize: style.tabSize,
     padding: "0", margin: "0", direction: style.direction,
   });
   document.body.append(mirror);

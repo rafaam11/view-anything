@@ -58,3 +58,14 @@ test("a far line is measured in groups and given up once the reader scrolls", as
   expect(editor.scrollTop).toBe(12 + 38999 * 20);
   expect(await topLine(editor)).toBe(39000);
 });
+test("the measuring box takes the line height as a multiple, like the stylesheet", async () => {
+  // As computed px WebView2 rounds each row 1/64 px higher than in the editor: 100+ lines off in a big file.
+  const editor = layout("soft", "a\nb\nc");
+  editor.style.fontSize = "14px"; editor.style.lineHeight = "22.4px";
+  let used = "";
+  vi.mocked(Element.prototype.getBoundingClientRect).mockImplementation(function (this: Element) {
+    used = (this as HTMLElement).style.lineHeight; return { height: 20, top: 0 } as DOMRect;
+  });
+  await scrollToLine(editor, 2);
+  expect(used).toBe("1.6");
+});
