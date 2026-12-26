@@ -292,21 +292,6 @@ return {
         article.replaceChildren(err);
       }
     };
-    await render();
-
-    /** Adopt bytes another program wrote: new content, encoding details and read-only state. */
-    const adopt = async (bytes: Uint8Array) => {
-      const d = await decode(bytes);
-      known = bytes;
-      original = d.text;
-      meta.bom = d.bom;
-      meta.eol = d.eol;
-      setReadOnly(d.readOnlyReason);
-      return d;
-    };
-    /** Current disk bytes, or null when the file cannot be read (deleted, locked). */
-    const readDisk = () => readBytes().catch(() => null);
-
     const setDirty = (value: boolean) => {
       if (value === dirty) return;
       dirty = value;
@@ -328,6 +313,21 @@ return {
       discardApproved = await platform.confirmDiscard(text, label);
       return discardApproved;
     };
+    // Everything the menus use exists by now: they already work while the first diagrams are drawn.
+    await render();
+
+    /** Adopt bytes another program wrote: new content, encoding details and read-only state. */
+    const adopt = async (bytes: Uint8Array) => {
+      const d = await decode(bytes);
+      known = bytes;
+      original = d.text;
+      meta.bom = d.bom;
+      meta.eol = d.eol;
+      setReadOnly(d.readOnlyReason);
+      return d;
+    };
+    /** Current disk bytes, or null when the file cannot be read (deleted, locked). */
+    const readDisk = () => readBytes().catch(() => null);
 
     const enterEdit = async () => {
       // Edit what is on disk now, not what was read at mount (an agent may have changed it).

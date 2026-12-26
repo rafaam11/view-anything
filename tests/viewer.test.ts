@@ -711,3 +711,19 @@ test("a cp949 file reads as Korean, read-only with the way to edit it, until it 
   expect(banner.textContent).toContain("원문 텍스트로 보기");
   expect(v.toggle.title).toBe(banner.textContent);
 });
+
+test("the switch works while the first diagrams are still being drawn", async () => {
+  const path = "D:\\q\\source.md";
+  let drawn!: () => void;
+  mermaidGate = new Promise<void>((r) => (drawn = r));
+  const alerted = vi.spyOn(platform, "alert");
+  const mounting = mount(path, "one\n");
+  await vi.waitFor(() => expect(mermaidRoots.length).toBe(1));
+  sourceItem(document.body).click();
+  await vi.waitFor(() => expect(openAs.mock.calls.length + alerted.mock.calls.length).toBe(1));
+  expect(alerted).not.toHaveBeenCalled();
+  expect(openAs.mock.calls).toEqual([[path, true, undefined]]);
+  drawn();
+  await mounting;
+  alerted.mockRestore();
+});
