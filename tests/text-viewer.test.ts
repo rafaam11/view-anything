@@ -12,6 +12,8 @@ const { platform } = vi.hoisted(() => ({ platform: {
 vi.mock("../src/platform", () => ({ platform }));
 vi.mock("../src/update/guard", () => ({ registerUpdateGuard: vi.fn() }));
 const { openAs } = vi.hoisted(() => ({ openAs: vi.fn() }));
+const { scrollToLine, topLine } = vi.hoisted(() => ({ scrollToLine: vi.fn(async () => true), topLine: vi.fn(async () => 1) }));
+vi.mock("../src/text/selection", async (importOriginal) => ({ ...await importOriginal<typeof import("../src/text/selection")>(), scrollToLine, topLine }));
 vi.mock("../src/view-mode", async (importOriginal) => ({ ...await importOriginal<typeof import("../src/view-mode")>(), openAs }));
 import viewer from "../src/text/viewer";
 const settle = async () => { for (let i = 0; i < 5; i++) await new Promise(r => setTimeout(r, 0)); };
@@ -198,6 +200,18 @@ test("an approved switch is not blocked again", async () => {
     blocked = leave.defaultPrevented;
   });
   button("Markdown으로 보기").click(); await settle();
-  expect(openAs.mock.calls).toEqual([["note.md", false]]);
+  expect(openAs.mock.calls).toEqual([["note.md", false, 1]]);
   expect(blocked).toBe(false);
+});
+test("the source starts at the line in the address and hands its own line back", async () => {
+  history.replaceState(null, "", "/?line=2");
+  try { await openNote(); } finally { history.replaceState(null, "", "/"); }
+  expect(scrollToLine.mock.calls).toEqual([[source(), 2]]);
+  topLine.mockResolvedValueOnce(7);
+  button("Markdown으로 보기").click(); await settle();
+  expect(openAs.mock.calls).toEqual([["note.md", false, 7]]);
+});
+test("without a line in the address the source stays at the top", async () => {
+  await openNote();
+  expect(scrollToLine).not.toHaveBeenCalled();
 });

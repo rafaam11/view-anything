@@ -8,14 +8,14 @@ import { decodeHint, decodeText, encodeText, normalize, lineEndings, type TextMe
 import { documentBar } from "../ui/chrome";
 import { registerTextSettings } from "../settings/document";
 import { preferences } from "../settings/preferences";
-import { revealSelection } from "./selection";
+import { revealSelection, scrollToLine, topLine } from "./selection";
 import { highlightHtml, languageFor, LIVE_HIGHLIGHT_CHARS, withinHighlightLimit } from "./highlight";
 import "../ui/chrome.css";
 import { textButton } from "../ui/icons";
 import { findBar } from "../ui/find-bar";
 import { toast } from "../ui/toast";
 import { CONFLICT_RELOAD, COPY_SAVED, DISCARD, DISCARD_CLOSE, DISCARD_RELOAD, SAVED, errorMessage } from "../ui/strings";
-import { isMarkdown, openAs } from "../view-mode";
+import { isMarkdown, openAs, startLine } from "../view-mode";
 
 const MAX_BYTES = 10 * 1024 * 1024;
 const viewer: Viewer = {
@@ -145,8 +145,9 @@ const viewer: Viewer = {
     const run = (action: () => Promise<void>) => () => { void action().catch(report); };
     const showMarkdown = async () => exclusive(async () => {
       if (!await discard()) return;
+      const line = await topLine(editor);
       approved = true; // before the address changes: beforeunload runs while this task is still busy
-      openAs(path, false);
+      openAs(path, false, line);
     });
     documentBar(bar, {
       toggle: edit,
@@ -186,6 +187,9 @@ const viewer: Viewer = {
     registerUpdateGuard(() => dirty() || busy, value => { approved = value; });
     await platform.onCloseRequested(async () => !busy && (approved || await discard(DISCARD_CLOSE, "닫기")));
     await render();
+    const line = startLine();
+    // Not awaited: the far end of a big file takes a while, and the reader may start meanwhile.
+    if (line !== null) void scrollToLine(editor, line);
   },
 };
 export default viewer;
